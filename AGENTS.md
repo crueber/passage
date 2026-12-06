@@ -65,7 +65,8 @@ passage/
       ui/               # input.css (Tailwind v4 source; rebuild with `make css`) + themes/<name>.css (plain CSS)
     testutil/           # NewTestDB(t) — in-memory SQLite with migrations, for tests
   .forgejo/workflows/   # CI (test, image, release) and publish-github.yml — the development repository's CI
-  scripts/              # publish-to-github.sh + publish/*.yml (the GitHub workflows installed at publish time)
+  scripts/              # publish-to-github.sh, publish/*.yml (GitHub workflows installed at publish time),
+                        # and demo-seed/ — the Go program that builds the sanitized demo database
   docs/                 # config examples plus security, forward-auth, theming, idp, app-access-policies,
                         # admin-api, metrics, jwt-access-tokens, oauth-signing-key-rotation, auth0-vs-passage;
                         # plans/ holds tracked design notes and docs/demo.webm|webp the README demo
@@ -342,6 +343,7 @@ git diff --exit-code internal/web/static/passage.css internal/web/static/themes.
 ## Documentation Assets
 
 - The README demo (`docs/demo.webm` plus the animated `docs/demo.webp` preview) and every image in `screenshots/` are captured from a demo instance, not written by hand. Re-record or re-capture rather than editing the files. `site/img/` holds cropped, downscaled webp copies of the `screenshots/` gallery, a verbatim copy of `docs/demo.webm` and a poster frame extracted from that video; regenerate them from those sources instead of editing them. Never re-encode, crop, shorten or hand-edit the demo video — it is a generated artefact, copy it as it is.
+- **The demo database is reproducible.** `scripts/demo-seed` is the canonical source of the data behind the README demo and gallery. Run it before capturing, and keep it current: when a migration, setting, seeded row or seeded page changes, update the seeder in the same change and re-capture any affected media. Usage, flags and the seeded inventory are documented in [`scripts/demo-seed/readme.md`](scripts/demo-seed/readme.md). The seeder only creates data; the demo-only "Passage contributors" footer and the screenshots themselves are produced at capture time.
 - Demo material is public: use the fictional account, `*.example.com` hostnames, RFC 5737 documentation addresses, and generic app names. Never capture real hostnames, private addresses, personal names, or an inventory that describes the real lab. Redact app lists in screenshots when they name real services.
 
 ---
@@ -352,4 +354,5 @@ Before writing any code:
 - [ ] Read this file fully
 - [ ] Read all files related to the task (never guess at existing code)
 - [ ] Confirm `CGO_ENABLED=0` will still work after your changes
+- [ ] If the change touches the demo data model, settings, app inventory or pages shown in the README/website media, update `scripts/demo-seed` in the same change
 - [ ] Run build verification commands after completing work

@@ -59,7 +59,7 @@
             View on GitHub
           </a>
         </div>
-        <p class="hero-note"><strong>One static Go binary.</strong> No CGo, no Node, no separate database service. <a href="#demo">Watch the 1:09 demo</a>.</p>
+        <p class="hero-note"><strong>One static Go binary.</strong> No CGo, no Node, no separate database service. <a href="#demo">Watch the 1:13 demo</a>.</p>
       </div>
       <figure class="hero-shot">
         <img class="shot" src="img/sign-in-600.webp" width="600" height="760" decoding="async" alt="Passage's sign-in page: a username and password form, then Sign in with a passkey, Email me a sign-in link, Sign in with Authentik and Sign in with Keycloak.">
@@ -86,15 +86,15 @@
       <div class="sec-head">
         <p class="label">Demo</p>
         <h2 id="demo-title">A minute of the thing itself</h2>
-        <p class="sec-lede">No slides and no mock-up: one session in the running product, from the dashboard and its search to an app&rsquo;s access tab and a change of theme.</p>
+        <p class="sec-lede">No slides and no mock-up: one session in the running product, from the dashboard and its search to an app&rsquo;s details and policy tabs and a change of theme.</p>
       </div>
 
       <figure class="fig demo-fig">
-        <video class="demo" controls playsinline preload="none" poster="img/demo-poster.png" width="1024" height="640" aria-label="Silent screencast of Passage, 1 minute 9 seconds, with no audio and no speech. It shows the My Apps dashboard, the launcher's search, an app's access tab, the console and a theme change.">
+        <video class="demo" controls playsinline preload="none" poster="img/demo-poster.png" width="1024" height="640" aria-label="Silent screencast of Passage, 1 minute 13 seconds, with no audio and no speech. It shows the My Apps dashboard, the launcher's search, an app's details and policy tabs, the admin console and a theme change.">
           <source src="img/demo.webm" type="video/webm">
-          <p>Your browser cannot play WebM video. <a href="https://github.com/crueber/passage/blob/main/docs/demo.webm">Download the demo</a> instead &mdash; 1:09, 4.8&nbsp;MB, no audio.</p>
+          <p>Your browser cannot play WebM video. <a href="https://github.com/crueber/passage/blob/main/docs/demo.webm">Download the demo</a> instead &mdash; 1:13, 4.9&nbsp;MB, no audio.</p>
         </video>
-        <figcaption>The My Apps dashboard and its search, an app&rsquo;s access tab, the console, then a theme change &mdash; 1:09, silent: no speech, so no caption track.</figcaption>
+        <figcaption>The My Apps dashboard and its search, an app&rsquo;s details and policy tabs, the admin console, then a theme change &mdash; 1:13, silent: no speech, so no caption track.</figcaption>
       </figure>
     </div>
   </section>
@@ -186,7 +186,7 @@ jwks         /.well-known/jwks.json</code></pre>
         </ul>
       </div>
       <figure class="fig">
-        <img class="shot" src="img/policy-light-1280.webp" srcset="img/policy-light-640.webp 640w, img/policy-light-1280.webp 1280w" sizes="(min-width: 920px) 540px, calc(100vw - 40px)" width="1280" height="782" loading="lazy" decoding="async" alt="An app's Policies tab: required group platform, required role ops, allowed CIDRs 192.168.0.0/16 and 2001:db8::/32, allowed hours 09:00-17:00, allowed days 1-5 and an Admin users only switch.">
+        <img class="shot" src="img/policy-light-1280.webp" srcset="img/policy-light-640.webp 640w, img/policy-light-1280.webp 1280w" sizes="(min-width: 920px) 540px, calc(100vw - 40px)" width="1280" height="780" loading="lazy" decoding="async" alt="An app's Policies tab: required group platform, required role ops, allowed CIDRs 198.51.100.0/24 and 2001:db8::/32, allowed hours 09:00-17:00, allowed days 1-5 and an Admin users only switch.">
         <figcaption>An app policy — light palette: group, role, CIDRs, hours, days, admin-only, all optional.</figcaption>
       </figure>
     </div>
@@ -229,7 +229,7 @@ jwks         /.well-known/jwks.json</code></pre>
       </ul>
 
       <figure class="fig">
-        <img class="shot" src="img/providers-dark-1280.webp" srcset="img/providers-dark-640.webp 640w, img/providers-dark-1280.webp 1280w" sizes="(min-width: 1080px) 1016px, calc(100vw - 40px)" width="1280" height="331" loading="lazy" decoding="async" alt="Identity providers in the dark palette: an Authentik row and a Keycloak row, each with its issuer URL and whether new accounts are created or linked only.">
+        <img class="shot" src="img/providers-dark-1280.webp" srcset="img/providers-dark-640.webp 640w, img/providers-dark-1280.webp 1280w" sizes="(min-width: 1080px) 1016px, calc(100vw - 40px)" width="1280" height="329" loading="lazy" decoding="async" alt="Identity providers in the dark palette: an Authentik row and a Keycloak row, each with its issuer URL and whether new accounts are created or linked only.">
         <figcaption>Upstream providers, reviewed in the dark palette: one row each, with the issuer and what happens on a first sign-in.</figcaption>
       </figure>
     </div>
@@ -246,11 +246,11 @@ jwks         /.well-known/jwks.json</code></pre>
 
       <div class="fig-pair">
         <figure class="fig">
-          <img class="shot" src="img/logs-light-1280.webp" srcset="img/logs-light-640.webp 640w, img/logs-light-1280.webp 1280w" sizes="(min-width: 760px) 500px, calc(100vw - 40px)" width="1280" height="804" loading="lazy" decoding="async" alt="The authentication log: sign-ins, a passkey login, a provider login, an access denied, an MFA challenge, an OAuth token exchange and a failed password, each with user, test-net address and user agent.">
+          <img class="shot" src="img/logs-light-1280.webp" srcset="img/logs-light-640.webp 640w, img/logs-light-1280.webp 1280w" sizes="(min-width: 760px) 500px, calc(100vw - 40px)" width="1280" height="787" loading="lazy" decoding="async" alt="The authentication log: sign-ins, a passkey login, a provider login, an access denied, an MFA challenge, an OAuth token exchange and a failed password, each with user, test-net address and user agent.">
           <figcaption>The authentication log — light palette — filterable by event, outcome, user and time.</figcaption>
         </figure>
         <figure class="fig">
-          <img class="shot" src="img/keys-dark-1280.webp" srcset="img/keys-dark-640.webp 640w, img/keys-dark-1280.webp 1280w" sizes="(min-width: 760px) 500px, calc(100vw - 40px)" width="1280" height="498" loading="lazy" decoding="async" alt="Signing keys in the dark palette: the current RSA key, an active older key and a retired one, with a Rotate key button.">
+          <img class="shot" src="img/keys-dark-1280.webp" srcset="img/keys-dark-640.webp 640w, img/keys-dark-1280.webp 1280w" sizes="(min-width: 760px) 500px, calc(100vw - 40px)" width="1280" height="495" loading="lazy" decoding="async" alt="Signing keys in the dark palette: the current RSA key, an active older key and a retired one, with a Rotate key button.">
           <figcaption>Signing keys: rotate without breaking live tokens.</figcaption>
         </figure>
       </div>

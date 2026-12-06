@@ -17,10 +17,10 @@
 ## Demo
 
 <p align="center">
-  <a href="docs/demo.webm" title="Play the Passage demo (WebM, 1:09)"><img src="docs/demo.webp" alt="Passage demo in a dark theme: My Apps in the comfortable and iconized views, the Ctrl K command palette, passkey and MFA security settings, the admin console with apps and per-app policies, then a live switch to a light theme (click to play the video)" width="880"></a>
+  <a href="docs/demo.webm" title="Play the Passage demo (WebM, 1:13)"><img src="docs/demo.webp" alt="Passage demo in a dark theme: My Apps in the comfortable and iconized views, the Ctrl K command palette, passkey and MFA security settings, the admin console with apps and per-app policies, then a live switch to a light theme (click to play the video)" width="880"></a>
 </p>
 
-<p align="center"><strong>▶ Watch the demo</strong> — 1:09, no audio. Click the preview above to open the full-quality WebM.</p>
+<p align="center"><strong>▶ Watch the demo</strong> — 1:13, no audio. Click the preview above to open the full-quality WebM.</p>
 
 ---
 
@@ -33,17 +33,17 @@
 </p>
 <p align="center">
   <a href="screenshots/04-dashboard.png"><img src="screenshots/04-dashboard.png" alt="Admin dashboard with recent sign-ins" width="31%" /></a>
-  <a href="screenshots/05-apps.png"><img src="screenshots/05-apps.png" alt="Applications" width="31%" /></a>
+  <a href="screenshots/05-apps.png"><img src="screenshots/05-apps.png" alt="Applications list with access actions and split-button menus" width="31%" /></a>
   <a href="screenshots/06-logs.png"><img src="screenshots/06-logs.png" alt="Authentication log, including policy denials and upstream sign-ins" width="31%" /></a>
 </p>
 <p align="center">
   <a href="screenshots/07-app-access-policy.png"><img src="screenshots/07-app-access-policy.png" alt="App policies tab: optional group, role, CIDR range, hours and days" width="31%" /></a>
   <a href="screenshots/08-signing-keys.png"><img src="screenshots/08-signing-keys.png" alt="OIDC signing-key history: current, active and retired keys" width="31%" /></a>
-  <a href="screenshots/09-api-tokens.png"><img src="screenshots/09-api-tokens.png" alt="Read-only admin API tokens" width="31%" /></a>
+  <a href="screenshots/09-api-tokens.png"><img src="screenshots/09-api-tokens.png" alt="Read-only admin API tokens, one active and one revoked" width="31%" /></a>
 </p>
 <p align="center">
   <a href="screenshots/10-settings-general.png"><img src="screenshots/10-settings-general.png" alt="Settings: registration, session lifetime and the Cool Slate default theme" width="31%" /></a>
-  <a href="screenshots/11-settings-authentication.png"><img src="screenshots/11-settings-authentication.png" alt="Settings: authentication methods, lockout policy and hashing cost" width="31%" /></a>
+  <a href="screenshots/11-settings-authentication.png"><img src="screenshots/11-settings-authentication.png" alt="Settings: authentication methods, lockout policy, hashing cost and OAuth access-token lifetime" width="31%" /></a>
   <a href="screenshots/12-identity-providers.png"><img src="screenshots/12-identity-providers.png" alt="Upstream identity providers managed in the admin UI" width="31%" /></a>
 </p>
 
