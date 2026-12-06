@@ -5,8 +5,11 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Policies — {{.EditApp.Name}} — Passage Admin</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/favicon.ico" sizes="32x32">
   <link rel="stylesheet" href="/static/passage.css">
   <link rel="stylesheet" href="/static/themes.css">
+  <script src="/static/app.js" defer></script>
 </head>
 <body>
 {{template "admin-header" .}}
@@ -41,16 +44,52 @@
       <div class="grid gap-4 sm:grid-cols-2">
         <div>
           <label class="label" for="required_group">Required group</label>
+          {{if .Groups}}
+          <div class="combobox" data-combobox>
+            <div class="combobox-control">
+              <input class="input combobox-input-has-toggle font-mono text-sm" type="text" id="required_group" name="required_group"
+                     autocomplete="off" placeholder="platform"
+                     value="{{.EditApp.RequiredGroup}}"
+                     role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="required_group_list" data-combobox-input>
+              <button type="button" class="combobox-toggle" data-combobox-toggle aria-label="Show groups for {{.EditApp.Name}}" tabindex="-1">{{template "ic-chevron-down"}}</button>
+            </div>
+            <div class="combobox-list" id="required_group_list" role="listbox" data-combobox-list hidden>
+              {{range $i, $g := .Groups}}
+              <button type="button" class="combobox-option" id="required_group_opt_{{$i}}" role="option" data-combobox-option data-value="{{$g.Name}}" aria-selected="false"><span class="font-mono text-xs font-medium text-ink">{{$g.Name}}</span>{{if $g.Description}}<span class="combobox-option-desc">{{$g.Description}}</span>{{end}}</button>
+              {{end}}
+              <p class="combobox-empty" data-combobox-empty hidden>No matching groups</p>
+            </div>
+          </div>
+          {{else}}
           <input class="input font-mono text-sm" type="text" id="required_group" name="required_group"
                  autocomplete="off" placeholder="platform"
                  value="{{.EditApp.RequiredGroup}}">
+          {{end}}
           <p class="help">One group name from this app's groups. The user must hold it directly or through a role.</p>
         </div>
         <div>
           <label class="label" for="required_role">Required role</label>
+          {{if .Roles}}
+          <div class="combobox" data-combobox>
+            <div class="combobox-control">
+              <input class="input combobox-input-has-toggle font-mono text-sm" type="text" id="required_role" name="required_role"
+                     autocomplete="off" placeholder="ops"
+                     value="{{.EditApp.RequiredRole}}"
+                     role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="required_role_list" data-combobox-input>
+              <button type="button" class="combobox-toggle" data-combobox-toggle aria-label="Show roles for {{.EditApp.Name}}" tabindex="-1">{{template "ic-chevron-down"}}</button>
+            </div>
+            <div class="combobox-list" id="required_role_list" role="listbox" data-combobox-list hidden>
+              {{range $i, $r := .Roles}}
+              <button type="button" class="combobox-option" id="required_role_opt_{{$i}}" role="option" data-combobox-option data-value="{{$r.Name}}" aria-selected="false"><span class="font-mono text-xs font-medium text-ink">{{$r.Name}}</span>{{if $r.Description}}<span class="combobox-option-desc">{{$r.Description}}</span>{{end}}</button>
+              {{end}}
+              <p class="combobox-empty" data-combobox-empty hidden>No matching roles</p>
+            </div>
+          </div>
+          {{else}}
           <input class="input font-mono text-sm" type="text" id="required_role" name="required_role"
                  autocomplete="off" placeholder="ops"
                  value="{{.EditApp.RequiredRole}}">
+          {{end}}
           <p class="help">One role name from this app's roles. The user must hold it.</p>
         </div>
       </div>

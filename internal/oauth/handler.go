@@ -21,7 +21,7 @@ import (
 // oauthService is the interface the Handler uses for OAuth operations.
 // Defined here at the consumer boundary, per Go convention.
 type oauthService interface {
-	Authorize(ctx context.Context, clientID, redirectURI, scope, resource, state, nonce, codeChallenge, codeChallengeMethod string, sessionCreatedAt time.Time, userID, clientIP string) (*Code, error)
+	Authorize(ctx context.Context, clientID, redirectURI, scope, resource, state, nonce, codeChallenge, codeChallengeMethod string, sessionCreatedAt time.Time, userID, clientIP, sessionID, impersonatedBy string) (*Code, error)
 	// ValidateClientRedirectURI checks the client and its redirect_uri without
 	// issuing a code, for authorization requests that must be answered before a
 	// session is resolved (prompt=none).
@@ -42,6 +42,9 @@ type oauthService interface {
 	IntrospectToken(ctx context.Context, token, tokenTypeHint, clientID, clientSecret string) (*TokenInfo, error)
 	// ActiveSigningKeys returns the non-retired keys to publish in the JWKS.
 	ActiveSigningKeys() []*SigningKey
+	// NotifyBackchannelLogoutSession dispatches OIDC back-channel logout
+	// notifications for every RP connected to the given browser session.
+	NotifyBackchannelLogoutSession(ctx context.Context, sessionID, userID string)
 }
 
 // sessionValidator is the interface the Handler uses to validate and revoke
@@ -50,6 +53,7 @@ type oauthService interface {
 type sessionValidator interface {
 	ValidateSession(ctx context.Context, token string) (*session.Session, *user.User, error)
 	RevokeSession(ctx context.Context, token string) error
+	StopImpersonation(ctx context.Context, sessionID string) error
 }
 
 // authEventRecorder records authentication events for the admin security log.

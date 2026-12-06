@@ -99,6 +99,7 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 	clientID := r.FormValue("client_id")
 
 	target := h.baseURL
+	redirectTarget := ""
 
 	if idTokenHint != "" {
 		a, err := h.svc.ClientForIDTokenHint(ctx, idTokenHint)
@@ -129,6 +130,47 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			target = postLogoutRedirectURI
+			redirectTarget = postLogoutRedirectURI
+		}
+	}
+
+	cookie, cookieErr := r.Cookie(h.cfg.Session.EffectiveCookieName())
+	if cookieErr == nil && cookie.Value != "" {
+		if sess, u, valErr := h.sessions.ValidateSession(ctx, cookie.Value); valErr == nil && sess != nil && sess.IsImpersonating() {
+			if u != nil && sess.PublicID != "" {
+				h.svc.NotifyBackchannelLogoutSession(ctx, sess.PublicID, u.ID)
+			}
+			if err := h.sessions.StopImpersonation(ctx, cookie.Value); err != nil {
+				h.logger.Warn("oauth logout: stop impersonation", "error", err)
+			}
+			var userID, username string
+			if u != nil {
+				userID = u.ID
+				username = u.Username
+			}
+			if sess.ImpersonatedBy != nil {
+				h.record(r, authlog.Event{
+					Event:    authlog.EventImpersonateStop,
+					Outcome:  authlog.OutcomeSuccess,
+					UserID:   userID,
+					Username: username,
+					Detail:   "actor=" + sess.ImpersonatedBy.Username + " via=oauth_logout",
+				})
+			} else {
+				h.record(r, authlog.Event{
+					Event:    authlog.EventImpersonateStop,
+					Outcome:  authlog.OutcomeSuccess,
+					UserID:   userID,
+					Username: username,
+					Detail:   "via=oauth_logout",
+				})
+			}
+			if redirectTarget != "" {
+				h.redirectWithState(w, r, redirectTarget, state)
+				return
+			}
+			http.Redirect(w, r, "/admin/users?flash=impersonate-stopped", http.StatusSeeOther)
+			return
 		}
 	}
 
@@ -136,7 +178,7 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 	// browser forgets the token even if the row is already gone, then delete
 	// the row — clearing the cookie alone would leave a replayable session.
 	session.ClearCookie(w, h.cfg)
-	if cookie, err := r.Cookie(h.cfg.Session.EffectiveCookieName()); err == nil && cookie.Value != "" {
+	if cookieErr == nil && cookie.Value != "" {
 		if err := h.sessions.RevokeSession(ctx, cookie.Value); err != nil && !errors.Is(err, session.ErrSessionNotFound) {
 			h.logger.Error("oauth logout: revoke session", "error", err)
 			h.writeJSONError(w, http.StatusInternalServerError, "server_error", "failed to terminate the session")

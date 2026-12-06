@@ -40,6 +40,7 @@ import (
 	"github.com/crueber/passage/internal/user"
 	"github.com/crueber/passage/internal/web"
 	"github.com/crueber/passage/internal/webauthn"
+	"github.com/crueber/passage/internal/webhook"
 )
 
 // version is set at build time via -ldflags "-X main.version=1.0.0".
@@ -193,13 +194,33 @@ func run() error {
 	}
 
 	appSvc := app.NewService(appStore, appStore, logger)
+	// Access staged on a pending invitation is copied onto the account when it
+	// is created. The user service is built first, so this is wired through the
+	// optional setter rather than NewService.
+	userSvc.SetInvitationAccessApplier(appSvc)
 
 	oauthStore := oauth.NewStore(database)
 	oauthSvc, err := oauth.NewService(ctx, oauthStore, appSvc, userStore, cfg.Server.BaseURL, logger)
 	if err != nil {
 		return fmt.Errorf("init oauth service: %w", err)
 	}
+	defer oauthSvc.Close()
+	oauthSvc.SetSettings(settingsStore)
+	oauthSvc.SetAuthRecorder(authRecorder)
 	oauthHandler := oauth.NewHandler(oauthSvc, sessionSvc, cfg.Server.BaseURL, authRecorder, cfg, logger)
+
+	notifyUserBCL := func(ctx context.Context, userID string) {
+		userApps, listErr := appSvc.ListAppsForUser(ctx, userID)
+		if listErr != nil {
+			logger.Warn("oauth backchannel logout: list user apps failed", "user_id", userID, "error", listErr)
+			userApps = nil
+		}
+		oauthSvc.NotifyBackchannelLogoutUser(ctx, userID, userApps)
+	}
+	sessionSvc.SetRevokeHooks(oauthSvc.NotifyBackchannelLogoutSession, notifyUserBCL)
+
+	webhookStore := webhook.NewStore(database, mfaCipher)
+	webhookDispatcher := webhook.NewDispatcher(webhookStore, logger)
 
 	credStore := webauthn.NewSQLiteCredentialStore(database)
 	challenges := webauthn.NewSQLiteChallengeStore(database, logger)
@@ -259,6 +280,8 @@ func run() error {
 		userSvc:           userSvc,
 		accountThrottle:   accountThrottle,
 		magicLinkThrottle: magicLinkThrottle,
+		webhookStore:      webhookStore,
+		webhookDispatcher: webhookDispatcher,
 		limiters: []*ratelimit.Limiter{
 			loginLimiter, resetLimiter, oauthTokenLimiter,
 			setupLimiter, registerLimiter, magicLinkLimiter, apiLimiter,
@@ -271,13 +294,21 @@ func run() error {
 	apiTokenSvc := adminapi.NewService(adminapi.NewStore(database), logger)
 	// Pass sessionSvc (not raw sessionStore) so /api/v1/sessions filters idle-expired sessions too.
 	apiHandler := adminapi.NewHandler(userStore, appStore, sessionSvc, &auditAPIAdapter{svc: auditSvc}, logger)
+	apiHandler.SetAccessSource(&appAccessAPIAdapter{appSvc: appSvc, userStore: userStore})
 
 	adminHandler := admin.NewHandler(userStore, userSvc, sessionSvc, appSvc, settingsStore, credStore, mfaSvc, mailer, tmpl, cfg, logger, auditSvc, authStore, authRecorder, accountThrottle, apiTokenSvc, oauthSvc)
 	adminHandler.SetProviderManager(idpStore)
 	adminHandler.SetSettingsReloader(reloadLimiters)
+	adminHandler.SetOAuthLifecycle(oauthSvc)
+	adminHandler.SetLifecycleWebhooks(&lifecycleWebhookAdapter{
+		SQLiteStore: webhookStore,
+		Dispatcher:  webhookDispatcher,
+	})
 
 	userHandler := user.NewHandler(userSvc, mfaSvc, appSvc, sessionSvc, settingsStore, mailer, session.UserFromContext, authRecorder, accountThrottle, magicLinkThrottle, tmpl, cfg, logger)
 	userHandler.SetProviderSource(idpButtons{store: idpStore})
+	userHandler.SetImpersonationReader(impersonationInfoFromContext)
+	userHandler.SetSessionInspector(sessionInspectorAdapter(sessionSvc))
 
 	idpHandler := idp.NewHandler(
 		idp.NewStore(database),
@@ -332,6 +363,7 @@ func run() error {
 		authRecorder,
 		mfaSvc,
 	)
+	passkeyHandler.SetImpersonationReader(impersonationInfoFromContext)
 	userHandler.SetSecondFactorPasskey(passkeyHandler)
 
 	staticFS, err := fs.Sub(web.StaticFS, "static")

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="site/img/favicon.svg" alt="Passage" width="72" height="72" />
+</p>
+
 <h1 align="center">Passage</h1>
 
 <p align="center"><strong>One front door for every app in your home lab.</strong></p>

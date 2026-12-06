@@ -132,6 +132,7 @@ const (
 	pageSizeAppAccess    = "app_access"
 	pageSizeLogsSignins  = "logs_signins"
 	pageSizeLogsAdmin    = "logs_admin"
+	pageSizeLogsWebhooks = "logs_webhooks"
 	pageSizeSessions     = "sessions"
 )
 

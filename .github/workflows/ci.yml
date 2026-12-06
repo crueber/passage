@@ -37,4 +37,10 @@ jobs:
         run: go vet ./...
 
       - name: Run tests (with race detector)
-        run: go test -race ./...
+        # The suite is elastic on a shared runner: internal/oauth took 318s on
+        # one host, 1141s on another, and internal/admin 518s versus 1191s for
+        # the same commit range. Under -race, 100+ in-memory migrations per
+        # binary plus RSA and bcrypt work make wall time depend on how busy the
+        # host is. The 10-minute per-package default failed a suite that was
+        # merely slow, so this is deliberately generous; a hang still fails.
+        run: go test -race -timeout 45m ./...

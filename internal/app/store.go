@@ -16,6 +16,7 @@ const selectAppColumns = `id, slug, name, description, host_pattern, default_url
 		session_duration_hours, created_at, updated_at,
 		client_id, client_secret_hash, redirect_uris, oauth_enabled,
 		scopes, resources,
+		backchannel_logout_uri, backchannel_logout_session_required,
 		required_group, required_role, allowed_cidrs, admin_only, allowed_hours, allowed_days`
 
 // selectAppColumnsAliased is the same column list but prefixed with a table
@@ -24,6 +25,7 @@ const selectAppColumnsAliased = `a.id, a.slug, a.name, a.description, a.host_pat
 		a.session_duration_hours, a.created_at, a.updated_at,
 		a.client_id, a.client_secret_hash, a.redirect_uris, a.oauth_enabled,
 		a.scopes, a.resources,
+		a.backchannel_logout_uri, a.backchannel_logout_session_required,
 		a.required_group, a.required_role, a.allowed_cidrs, a.admin_only, a.allowed_hours, a.allowed_days`
 
 // SQLiteStore implements Store and AccessStore using a SQLite database.
@@ -68,8 +70,9 @@ func (s *SQLiteStore) Create(ctx context.Context, a *App) error {
 		                  session_duration_hours, created_at, updated_at,
 		                  client_id, client_secret_hash, redirect_uris, oauth_enabled,
 		                  scopes, resources,
+		                  backchannel_logout_uri, backchannel_logout_session_required,
 		                  required_group, required_role, allowed_cidrs, admin_only, allowed_hours, allowed_days)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 	_, err = s.db.ExecContext(ctx, query,
 		a.ID, a.Slug, a.Name, a.Description, a.HostPattern, a.DefaultURL,
@@ -77,6 +80,7 @@ func (s *SQLiteStore) Create(ctx context.Context, a *App) error {
 		nullableString(a.ClientID), nullableString(a.ClientSecretHash),
 		joinLines(a.RedirectURIs), boolToInt(a.OAuthEnabled),
 		joinLines(a.AllowedScopes), joinLines(a.AllowedResources),
+		a.BackchannelLogoutURI, boolToInt(a.BackchannelLogoutSessionRequired),
 		a.RequiredGroup, a.RequiredRole, a.AllowedCIDRs, boolToInt(a.AdminOnly),
 		a.AllowedHours, a.AllowedDays,
 	)
@@ -185,6 +189,7 @@ func (s *SQLiteStore) Update(ctx context.Context, a *App) error {
 		    is_active = ?, session_duration_hours = ?, updated_at = ?,
 		    client_id = ?, client_secret_hash = ?, redirect_uris = ?, oauth_enabled = ?,
 		    scopes = ?, resources = ?,
+		    backchannel_logout_uri = ?, backchannel_logout_session_required = ?,
 		    required_group = ?, required_role = ?, allowed_cidrs = ?, admin_only = ?,
 		    allowed_hours = ?, allowed_days = ?
 		WHERE id = ?`
@@ -195,6 +200,7 @@ func (s *SQLiteStore) Update(ctx context.Context, a *App) error {
 		nullableString(a.ClientID), nullableString(a.ClientSecretHash),
 		joinLines(a.RedirectURIs), boolToInt(a.OAuthEnabled),
 		joinLines(a.AllowedScopes), joinLines(a.AllowedResources),
+		a.BackchannelLogoutURI, boolToInt(a.BackchannelLogoutSessionRequired),
 		a.RequiredGroup, a.RequiredRole, a.AllowedCIDRs, boolToInt(a.AdminOnly),
 		a.AllowedHours, a.AllowedDays,
 		a.ID,
@@ -373,6 +379,7 @@ func scanApp(s appScanner) (*App, error) {
 	var a App
 	var isActive int
 	var oauthEnabled int
+	var bclSessionRequired int
 	var adminOnly int
 	var clientID sql.NullString
 	var clientSecretHash sql.NullString
@@ -384,6 +391,7 @@ func scanApp(s appScanner) (*App, error) {
 		&isActive, &a.SessionDurationHours, &a.CreatedAt, &a.UpdatedAt,
 		&clientID, &clientSecretHash, &redirectURIsRaw, &oauthEnabled,
 		&scopesRaw, &resourcesRaw,
+		&a.BackchannelLogoutURI, &bclSessionRequired,
 		&a.RequiredGroup, &a.RequiredRole, &a.AllowedCIDRs, &adminOnly,
 		&a.AllowedHours, &a.AllowedDays,
 	)
@@ -393,15 +401,22 @@ func scanApp(s appScanner) (*App, error) {
 		}
 		return nil, err
 	}
+	populateAppFlags(&a, isActive, oauthEnabled, bclSessionRequired, adminOnly, clientID, clientSecretHash, redirectURIsRaw, scopesRaw, resourcesRaw)
+	return &a, nil
+}
+
+// populateAppFlags normalizes scanned SQLite integers and nullable/newline
+// columns onto a.
+func populateAppFlags(a *App, isActive, oauthEnabled, bclSessionRequired, adminOnly int, clientID, clientSecretHash sql.NullString, redirectURIsRaw, scopesRaw, resourcesRaw string) {
 	a.IsActive = isActive != 0
 	a.OAuthEnabled = oauthEnabled != 0
+	a.BackchannelLogoutSessionRequired = bclSessionRequired != 0
 	a.AdminOnly = adminOnly != 0
 	a.ClientID = clientID.String
 	a.ClientSecretHash = clientSecretHash.String
 	a.RedirectURIs = splitLines(redirectURIsRaw)
 	a.AllowedScopes = splitLines(scopesRaw)
 	a.AllowedResources = splitLines(resourcesRaw)
-	return &a, nil
 }
 
 // nullableString converts an empty string to a NULL sql.NullString, and a

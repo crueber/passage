@@ -38,9 +38,19 @@ func RequireAdmin(sessionSvc sessionValidator, cfg *config.Config) func(http.Han
 				return
 			}
 
-			_, u, err := sessionSvc.ValidateSession(r.Context(), cookie.Value)
+			sess, u, err := sessionSvc.ValidateSession(r.Context(), cookie.Value)
 			if err != nil {
 				redirectToLogin(w, r)
+				return
+			}
+
+			if sess.IsImpersonating() {
+				if r.Header.Get("HX-Request") == "true" {
+					w.Header().Set("HX-Redirect", "/")
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				http.Redirect(w, r, "/", http.StatusSeeOther)
 				return
 			}
 
@@ -49,9 +59,10 @@ func RequireAdmin(sessionSvc sessionValidator, cfg *config.Config) func(http.Han
 				return
 			}
 
-			// Store the admin user in the context using the same key as
-			// session.UserFromContext so downstream handlers can retrieve it.
-			ctx := session.WithUser(r.Context(), u)
+			// Store the admin user and session in the context using the same
+			// keys as session.RequireSession so downstream handlers can
+			// retrieve them.
+			ctx := session.WithSession(session.WithUser(r.Context(), u), sess)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}

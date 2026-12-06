@@ -81,11 +81,22 @@ func (h *Handler) Authorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	impersonatedBy := ""
+	authTime := sess.CreatedAt
+	detailSuffix := ""
+	if sess.IsImpersonating() && sess.ImpersonatedBy != nil {
+		impersonatedBy = sess.ImpersonatedBy.ID
+		// Treat an impersonating session as fresh for OIDC prompt=login/max_age
+		// so step-up does not bounce the acting admin back to /login.
+		authTime = h.currentTime()
+		detailSuffix = " impersonated_by=" + sess.ImpersonatedBy.Username
+	}
+
 	// Step-up: prompt=login, max_age, and acr_values=urn:passage:reauth all ask
 	// for a *fresh* authentication rather than merely an existing session. The
 	// session's authentication time is its creation time (the same value the
 	// id_token reports as auth_time).
-	if prompts.requiresFreshAuth(sess.CreatedAt, h.currentTime()) {
+	if prompts.requiresFreshAuth(authTime, h.currentTime()) {
 		if prompts.none {
 			h.redirectLoginRequired(w, r, clientID, redirectURI, state)
 			return
@@ -101,14 +112,14 @@ func (h *Handler) Authorize(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Attempt to authorize.
-	code, err := h.svc.Authorize(ctx, clientID, redirectURI, scope, resource, state, nonce, codeChallenge, codeChallengeMethod, sess.CreatedAt, u.ID, authlog.ClientIP(r))
+	code, err := h.svc.Authorize(ctx, clientID, redirectURI, scope, resource, state, nonce, codeChallenge, codeChallengeMethod, sess.CreatedAt, u.ID, authlog.ClientIP(r), sess.PublicID, impersonatedBy)
 	if err != nil {
 		h.record(r, authlog.Event{
 			Event:    authlog.EventOAuthAuthorize,
 			Outcome:  authlog.OutcomeFailure,
 			UserID:   u.ID,
 			Username: u.Username,
-			Detail:   authorizeDenyReason(err) + " client_id=" + clientID,
+			Detail:   authorizeDenyReason(err) + " client_id=" + clientID + detailSuffix,
 		})
 		// The app's access policy is the only denial that gets its own event;
 		// the shared helper records it and the fixed description below never
@@ -139,7 +150,7 @@ func (h *Handler) Authorize(w http.ResponseWriter, r *http.Request) {
 		Outcome:  authlog.OutcomeSuccess,
 		UserID:   u.ID,
 		Username: u.Username,
-		Detail:   "client_id=" + clientID,
+		Detail:   "client_id=" + clientID + detailSuffix,
 	})
 
 	// Redirect to the redirect_uri with the authorization code.

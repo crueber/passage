@@ -49,6 +49,7 @@ type dashboardData struct {
 	SingleApp       bool
 	Flash           *Flash
 	CSRFToken       string
+	Impersonation   web.ImpersonationInfo
 }
 
 func validAppView(v string) bool {
@@ -195,6 +196,7 @@ func (h *Handler) GetDashboard(w http.ResponseWriter, r *http.Request) {
 		SingleApp:       len(apps) == 1 && !u.IsAdmin,
 		Flash:           flashFromCode(r.URL.Query().Get("flash")),
 		CSRFToken:       csrfToken,
+		Impersonation:   h.impersonation(r),
 	})
 }
 

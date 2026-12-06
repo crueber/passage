@@ -7,9 +7,20 @@ import (
 	"html/template"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/crueber/passage/internal/theme"
 )
+
+// ImpersonationInfo carries active impersonation metadata into user-facing
+// templates so they can render the persistent banner and disable mutations.
+type ImpersonationInfo struct {
+	Active         bool
+	TargetUsername string
+	TargetName     string
+	ActorUsername  string
+	ExpiresAt      time.Time
+}
 
 //go:embed templates
 var TemplateFS embed.FS

@@ -20,8 +20,21 @@
 </footer>
 {{end}}
 
+{{define "impersonation-banner"}}{{if .Impersonation.Active}}
+<div class="sticky top-0 z-40 border-b border-warn/30 bg-warn-soft px-4 py-2 text-sm text-on-warn-soft" role="status">
+  <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2">
+    <span>Viewing as <strong>{{.Impersonation.TargetUsername}}</strong> (impersonated by <strong>{{.Impersonation.ActorUsername}}</strong>) &mdash; account changes are disabled.</span>
+    <form method="POST" action="/impersonate/stop" class="shrink-0">
+      {{csrfField .CSRFToken}}
+      <button type="submit" class="btn btn-sm btn-outline">Stop impersonating</button>
+    </form>
+  </div>
+</div>
+{{end}}{{end}}
+
 {{/* Top navigation for the user dashboard ("My Apps" active). */}}
 {{define "topnav-apps"}}
+{{template "impersonation-banner" .}}
 <input type="checkbox" id="usernav-toggle" class="sr-only" title="Toggle navigation">
 <header class="topbar">
   <div class="topbar-inner">
@@ -55,6 +68,7 @@
 
 {{/* Top navigation for the profile page ("Profile" active). */}}
 {{define "topnav-profile"}}
+{{template "impersonation-banner" .}}
 <input type="checkbox" id="usernav-toggle" class="sr-only" title="Toggle navigation">
 <header class="topbar">
   <div class="topbar-inner">
@@ -88,6 +102,7 @@
 
 {{/* Top navigation for the security page ("Security" active). */}}
 {{define "topnav-passkeys"}}
+{{template "impersonation-banner" .}}
 <input type="checkbox" id="usernav-toggle" class="sr-only" title="Toggle navigation">
 <header class="topbar">
   <div class="topbar-inner">
@@ -121,6 +136,7 @@
 
 {{/* Top navigation for the sessions page ("Sessions" active). */}}
 {{define "topnav-sessions"}}
+{{template "impersonation-banner" .}}
 <input type="checkbox" id="usernav-toggle" class="sr-only" title="Toggle navigation">
 <header class="topbar">
   <div class="topbar-inner">

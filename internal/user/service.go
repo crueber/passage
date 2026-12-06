@@ -25,6 +25,13 @@ type SessionRevoker interface {
 	RevokeAllByUser(ctx context.Context, userID string) error
 }
 
+// InvitationAccessApplier copies an invitation's staged grants onto the
+// account created from it. Implemented by app.Service; wired in run.go.
+// It is optional, so a Service built without one behaves exactly as before.
+type InvitationAccessApplier interface {
+	ApplyInvitationAccess(ctx context.Context, invitationID, userID string) error
+}
+
 // Service implements business logic for user management.
 type Service struct {
 	store      Store
@@ -34,6 +41,10 @@ type Service struct {
 	// settings supplies live feature settings (password-hashing cost, SMTP
 	// availability). May be nil in tests, in which case cfg is the fallback.
 	settings settingsReader
+	// invitationAccess applies access staged on an invitation when the account
+	// is created. May be nil (tests build a Service without one), in which case
+	// accepting an invitation grants nothing, exactly as before.
+	invitationAccess InvitationAccessApplier
 }
 
 // NewService creates a new Service with the given dependencies. sessions may
@@ -51,6 +62,11 @@ func NewService(store Store, tokenStore TokenStore, sessions SessionRevoker, cfg
 // SetSettings wires the live settings store. It is optional: without it the
 // config snapshot remains authoritative, which is what tests rely on.
 func (s *Service) SetSettings(store settingsReader) { s.settings = store }
+
+// SetInvitationAccessApplier wires the invitation-grant applier. It is
+// optional: without it AcceptInvitation leaves access untouched, which is what
+// tests that predate invitations-with-access rely on.
+func (s *Service) SetInvitationAccessApplier(a InvitationAccessApplier) { s.invitationAccess = a }
 
 // bcryptCost returns the current hashing cost. Reading it per hash makes a
 // cost change in the admin UI apply immediately instead of at the next start.
@@ -694,6 +710,19 @@ func (s *Service) AcceptInvitation(ctx context.Context, token, username, display
 		return nil, fmt.Errorf("accept invitation create user: %w", err)
 	}
 
+	// Grants are written before the invitation is consumed so the existing
+	// rollback below covers them — deleting the user cascades any partially
+	// written rows through the user_app_access user_id foreign key — and so a
+	// failed apply leaves the staging intact for a retry with the same link.
+	if s.invitationAccess != nil {
+		if err := s.invitationAccess.ApplyInvitationAccess(ctx, inv.ID, u.ID); err != nil {
+			if delErr := s.store.Delete(ctx, u.ID); delErr != nil {
+				return nil, fmt.Errorf("accept invitation roll back user: %w", errors.Join(err, delErr))
+			}
+			return nil, fmt.Errorf("accept invitation apply access: %w", err)
+		}
+	}
+
 	if err := s.tokenStore.MarkInvitationAccepted(ctx, token); err != nil {
 		// Roll back the account on any mark-accepted failure (concurrent
 		// double-accept or DB error) so no orphaned user is left behind.
@@ -707,6 +736,45 @@ func (s *Service) AcceptInvitation(ctx context.Context, token, username, display
 	}
 
 	return u, nil
+}
+
+// GetInvitationByID returns an invitation by its ID regardless of state.
+func (s *Service) GetInvitationByID(ctx context.Context, id string) (*Invitation, error) {
+	inv, err := s.tokenStore.GetInvitationByID(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("user: get invitation by id: %w", err)
+	}
+	return inv, nil
+}
+
+// SetInvitationAccess replaces the access staged on a pending invitation. Only
+// a pending invitation can be edited: an accepted row is the audit trail, and
+// an expired link can no longer create an account. An empty slice clears the
+// staging.
+func (s *Service) SetInvitationAccess(ctx context.Context, invitationID string, access []InvitationAccess) error {
+	inv, err := s.tokenStore.GetInvitationByID(ctx, invitationID)
+	if err != nil {
+		return fmt.Errorf("user: set invitation access get invitation: %w", err)
+	}
+	if inv.AcceptedAt != nil {
+		return ErrInvitationAccepted
+	}
+	if !inv.Pending() {
+		return ErrInvitationExpired
+	}
+	if err := s.tokenStore.SetInvitationAccess(ctx, invitationID, access); err != nil {
+		return fmt.Errorf("user: set invitation access: %w", err)
+	}
+	return nil
+}
+
+// GetInvitationAccess returns the access staged on an invitation.
+func (s *Service) GetInvitationAccess(ctx context.Context, invitationID string) ([]InvitationAccess, error) {
+	access, err := s.tokenStore.GetInvitationAccess(ctx, invitationID)
+	if err != nil {
+		return nil, fmt.Errorf("user: get invitation access: %w", err)
+	}
+	return access, nil
 }
 
 // ListPendingInvitations returns the invitations an administrator can still

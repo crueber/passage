@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/crueber/passage/internal/config"
 	"github.com/crueber/passage/internal/user"
@@ -85,6 +86,41 @@ func WithSession(ctx context.Context, sess *Session) context.Context {
 func SessionFromContext(ctx context.Context) (*Session, bool) {
 	sess, ok := ctx.Value(sessionContextKey).(*Session)
 	return sess, ok
+}
+
+// ImpersonatorFromContext retrieves the acting admin user when the current
+// session is actively impersonating another user.
+func ImpersonatorFromContext(ctx context.Context) (*user.User, bool) {
+	sess, ok := SessionFromContext(ctx)
+	if !ok || !sess.IsImpersonating() || sess.ImpersonatedBy == nil {
+		return nil, false
+	}
+	return sess.ImpersonatedBy, true
+}
+
+// IsImpersonating reports whether the request context holds an actively
+// impersonating session.
+func IsImpersonating(ctx context.Context) bool {
+	sess, ok := SessionFromContext(ctx)
+	return ok && sess.IsImpersonating()
+}
+
+// ForbidImpersonation rejects requests made during an active impersonation
+// session with 403 Forbidden.
+func ForbidImpersonation(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if IsImpersonating(r.Context()) {
+			if strings.Contains(r.Header.Get("Accept"), "application/json") || strings.HasPrefix(r.URL.Path, "/passkeys/register") {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"error":"Action disabled while impersonating a user"}`))
+				return
+			}
+			http.Error(w, "Action disabled while impersonating a user", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // redirectToLogin redirects the client to the login page, encoding the

@@ -412,3 +412,48 @@ func findCookie(t *testing.T, cookies []*http.Cookie, name string) *http.Cookie 
 	}
 	return found
 }
+
+func TestGetSessions_ImpersonationBannerAndDisabledControls(t *testing.T) {
+	t.Parallel()
+	f := newSessionsFixture(t)
+	ctx := context.Background()
+
+	// Target user has an active session so the revoke buttons render (disabled).
+	_ = f.newSession(t, "198.51.100.7", "Firefox/128.0")
+
+	adminUser, err := f.users.CreateAdmin(ctx, "imp_admin", "imp_admin@example.com", "password123")
+	if err != nil {
+		t.Fatalf("CreateAdmin: %v", err)
+	}
+	adminSess, err := f.svc.NewSession(ctx, adminUser.ID, nil, "203.0.113.10", "AdminAgent/1")
+	if err != nil {
+		t.Fatalf("NewSession admin: %v", err)
+	}
+	if _, _, err := f.svc.StartImpersonation(ctx, adminSess.ID, adminUser, f.user.ID, 30*time.Minute); err != nil {
+		t.Fatalf("StartImpersonation: %v", err)
+	}
+	validatedSess, validatedTarget, err := f.svc.ValidateSession(ctx, adminSess.ID)
+	if err != nil {
+		t.Fatalf("ValidateSession: %v", err)
+	}
+
+	req := authenticatedRequest(http.MethodGet, "/sessions", nil, validatedTarget, validatedSess)
+	rec := httptest.NewRecorder()
+	f.handler.GetSessions(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GetSessions status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		"Viewing as <strong>sess_user</strong> (impersonated by <strong>imp_admin</strong>)",
+		`action="/impersonate/stop"`,
+		"Session revocations are disabled while impersonating a user.",
+		"disabled>Sign out everywhere</button>",
+		"disabled>Revoke</button>",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("sessions impersonation body missing %q", want)
+		}
+	}
+}

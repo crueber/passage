@@ -13,6 +13,7 @@ import (
 	"github.com/crueber/passage/internal/session"
 	"github.com/crueber/passage/internal/user"
 	"github.com/crueber/passage/internal/webauthn"
+	"github.com/crueber/passage/internal/webhook"
 )
 
 // backgroundDeps bundles the components that require periodic housekeeping.
@@ -27,6 +28,8 @@ type backgroundDeps struct {
 	userSvc           *user.Service
 	accountThrottle   *ratelimit.AccountService
 	magicLinkThrottle *ratelimit.MagicLinkService
+	webhookStore      *webhook.SQLiteStore
+	webhookDispatcher *webhook.Dispatcher
 	limiters          []*ratelimit.Limiter
 }
 
@@ -131,4 +134,19 @@ func startBackgroundTasks(ctx context.Context, wg *sync.WaitGroup, d backgroundD
 		}
 		return nil
 	})
+
+	// Durable lifecycle webhook delivery worker and 30-day completed-delivery purge.
+	if d.webhookDispatcher != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			d.webhookDispatcher.Run(ctx)
+		}()
+	}
+	if d.webhookStore != nil {
+		startPeriodic(ctx, wg, 24*time.Hour, "webhook delivery retention", logger, func(ctx context.Context) error {
+			_, err := d.webhookStore.PurgeCompletedBefore(ctx, time.Now().UTC().Add(-30*24*time.Hour))
+			return err
+		})
+	}
 }

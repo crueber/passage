@@ -356,12 +356,86 @@ reflect when the session was created, which is what the client asked about.
 
 ---
 
-## Section 7 — Operational Security Checklist
+## Section 7 — Durable Lifecycle Webhooks
+
+Separate from the in-memory security event webhook above, Passage supports **durable lifecycle webhooks** for user and app-access provisioning integrations (such as syncing deactivations or app grants to downstream services). Targets are configured globally or per-app under **System → Webhooks** (or an app's **Webhooks** tab) and queued in a SQLite outbox (`lifecycle_webhooks` and `webhook_deliveries`).
+
+### Subscribable events
+
+- `user.deactivated` — an administrator deactivated a user
+- `user.reactivated` — an administrator reactivated a user
+- `user.deleted` — an administrator deleted a user
+- `app.access_granted` — a user was granted access to an app
+- `app.access_revoked` — a user's access to an app was revoked
+
+Manual test deliveries use event type `webhook.test`. Payloads include `event_id`, `event`, `timestamp` (UTC RFC 3339), and—for lifecycle events—`user` and `app` / `apps` snapshots (never credentials, password hashes, or session IDs).
+
+### Headers and signature verification
+
+Each delivery is a `POST` (`Content-Type: application/json`, redirects disabled) with these headers:
+
+| Header | Value |
+|---|---|
+| `X-Passage-Event` | Event name (e.g. `user.deactivated`) |
+| `X-Passage-Delivery` | Unique delivery ID from `webhook_deliveries` |
+| `X-Passage-Timestamp` | Unix epoch seconds as a string |
+| `X-Passage-Signature` | Present when a secret is set: `sha256=<hex>` HMAC-SHA256 over `<X-Passage-Timestamp>.<rawBody>` |
+
+Note the signed message format: lifecycle webhooks bind the timestamp into the MAC (`"<timestamp>." + rawBody`) so receivers can reject stale replays.
+
+### Delivery, retries, and secret storage
+
+- **Durable outbox and retries:** deliveries are persisted before sending and processed asynchronously by `webhook.Dispatcher.Run`. Non-2xx responses, timeouts (`1`–`60` seconds, default `10` s), and transport errors schedule retries up to **5 total attempts** with backoff steps `10s`, `30s`, `2m`, `10m`, and `30m`. Failed deliveries can be retried manually from **System → Logs**; completed deliveries are purged after **30 days**.
+- **Encryption at rest:** webhook HMAC signing secrets are sealed with `mfa.Cipher` (AES-256-GCM using `security.encryption_key` or `<database.path>.key`) bound to the webhook ID as additional authenticated data (`lifecycle-webhook:<id>`). Keep the key backed up with the database—losing it makes stored webhook secrets unreadable.
+
+---
+
+## Section 8 — Admin User Impersonation
+
+Administrators can temporarily impersonate an active non-admin account from **Users** (`POST /admin/users/{id}/impersonate`) to debug access or app behaviour without resetting the user's credentials.
+
+### Guardrails
+
+- **In-place session binding:** impersonation updates `impersonating_user_id` and `impersonation_expires_at` on the admin's existing `sessions` row rather than issuing a second cookie, with a **30-minute** default lifetime (`DefaultImpersonationDuration`, clamped to the underlying session's `expires_at`).
+- **Target restrictions:** only active administrators can impersonate; self-impersonation, impersonating another administrator, and impersonating inactive accounts are rejected.
+- **Privilege and mutation lockouts:** `admin.RequireAdmin` rejects impersonating sessions (`303` to `/`, or `403` with `HX-Redirect: /` for htmx). `session.ForbidImpersonation` blocks self-service mutations (`403`) on `POST /profile`, `POST /password`, MFA enrollment/disable/recovery regeneration, passkey registration/deletion, favorites, email verification resend, and session revocation.
+- **Scoped CSRF:** `csrf.ProtectAuthenticatedWithScope` mixes `"imp:<targetID>"` into the CSRF signing key so tokens minted before impersonation cannot be replayed during impersonation (or vice versa).
+- **Clean exit:** `POST /impersonate/stop` sits outside `RequireMFA` and `/admin` so an admin viewing an un-enrolled user can always stop impersonating and return to `/admin/users/{id}`. `GET /logout` and `/auth/sign_out` also end impersonation without revoking the admin's underlying session.
+- **OAuth and forward-auth limits:** active impersonation skips the `RequireMFA` gate, sets `X-Passage-Impersonated-By: <admin_username>` on forward-auth responses, adds `act: {"sub": "<admin_user_id>"}` to issued OAuth JWT access tokens and `id_token`s, caps OAuth access token TTL at **15 minutes**, and suppresses `refresh_token` issuance.
+
+### Audit and security-log visibility
+
+- Starting and stopping impersonation write both admin audit entries (`user.impersonate.start`, `user.impersonate.stop`) and security-log events (`impersonation.start`, `impersonation.stop`, with `detail` `actor=<admin_username>`).
+- Forward-auth policy denials and `/oauth/authorize` events during impersonation append `impersonated_by=<admin_username>` to their event detail.
+- **System → Sessions** highlights active impersonating sessions, and `GET /api/v1/sessions` exposes `impersonating_user_id`.
+
+### Downstream app cookie caveat
+
+Stopping impersonation (`POST /impersonate/stop`, `/logout`, or `/auth/sign_out`) clears Passage's impersonation state only. If the acting administrator visited a downstream forward-auth or OIDC application while impersonating and that application set its own origin-scoped session cookie, that downstream cookie remains valid in the browser until the admin signs out of that application (or clears cookies / uses an isolated browser profile).
+
+---
+
+## Section 9 — OIDC Back-Channel Logout 1.0 & OAuth Access Token Lifetime
+
+### Back-Channel Logout 1.0
+
+Passage advertises `backchannel_logout_supported: true` and `backchannel_logout_session_supported: true` in `/.well-known/openid-configuration`, includes `sid` (the session's `public_id`) in `id_token`s, and tracks browser-to-client sessions in `oauth_backchannel_sessions` for OAuth apps with a `backchannel_logout_uri` configured (plus optional `backchannel_logout_session_required`).
+
+When a user logs out, a session is revoked, an account is deactivated or deleted, or app access is revoked, Passage asynchronously POSTs `application/x-www-form-urlencoded` `logout_token=<jwt>` to each affected app's `backchannel_logout_uri` (redirects disabled, 5 s HTTP timeout, 10 s context timeout; outcomes recorded as `oauth.backchannel_logout`). Each `logout_token` is an RS256 JWT with header `typ: "logout+jwt"`, `iss`, `sub`, `aud` (`client_id`), `iat`, `exp` (2 minutes), `jti`, `events: {"http://schemas.openid.net/event/backchannel-logout": {}}`, optional `sid`, and no `nonce`.
+
+### Immediate OAuth revocation and configurable token TTL
+
+- Deactivating a user (`RevokeAllByUser`) or revoking app access (`RevokeAllByUserAndApp`) immediately deletes their OAuth authorization codes, opaque access tokens, and refresh tokens. JWT access-token validation (`userinfo`, `introspect`, and `ValidateAccessToken`) also checks live `users.is_active` and `apps.HasAccess`.
+- **OAuth access token lifetime:** `oauth_access_token_ttl_minutes` (**Settings → Authentication methods → OAuth access token lifetime (minutes)**, default `60`, range `1`–`1440`) sets the lifetime of newly issued JWT access tokens (impersonated tokens remain capped at `15` minutes). Lower this value if downstream resource servers validate JWT access tokens locally without calling `/oauth/introspect`.
+
+---
+
+## Section 10 — Operational Security Checklist
 
 | Item | Requirement |
 |---|---|
 | Database file permissions | `chmod 600 passage.db` — readable only by the Passage process user. The MFA key file (`passage.db.key`, created automatically) needs the same treatment. |
-| TOTP encryption key | Keep `PASSAGE_SECURITY_ENCRYPTION_KEY` (or the generated `<database.path>.key`) stable and backed up with the database. Losing it makes enrolled TOTP secrets unreadable; affected users need an admin MFA reset. It is as sensitive as the database — never commit it or log it. |
+| TOTP & webhook encryption key | Keep `PASSAGE_SECURITY_ENCRYPTION_KEY` (or the generated `<database.path>.key`) stable and backed up with the database. Losing it makes enrolled TOTP secrets and stored lifecycle webhook secrets unreadable; affected users need an admin MFA reset and webhook secrets must be re-entered. It is as sensitive as the database — never commit it or log it. |
 | Secure cookies | `PASSAGE_SESSION_COOKIE_SECURE=true` must be set in production |
 | Network binding | Passage should only listen on `127.0.0.1` or a private interface — never `0.0.0.0` exposed to the internet |
 | Reverse proxy configuration | The reverse proxy must strip any inbound `X-Passage-*` headers before forwarding requests to upstream services, and must only forward requests to Passage's `/auth/*` endpoint — not to the admin UI |

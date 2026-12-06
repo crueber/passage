@@ -227,6 +227,7 @@ func TestAdminSettings_RequireMFA(t *testing.T) {
 	form.Set("auth_max_login_failures", "5")
 	form.Set("auth_lockout_minutes", "15")
 	form.Set("auth_bcrypt_cost", "12")
+	form.Set("oauth_access_token_ttl_minutes", "60")
 	rec = adminRequest(t, router, http.MethodPost, "/admin/settings", token,
 		f.cfg.Session.CookieName, strings.NewReader(form.Encode()), "application/x-www-form-urlencoded")
 	if rec.Code != http.StatusFound {

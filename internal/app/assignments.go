@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"time"
 )
@@ -274,4 +275,199 @@ func (s *SQLiteStore) stringList(ctx context.Context, label, query string, args 
 		out = append(out, v)
 	}
 	return out, rows.Err()
+}
+
+// TokenAssignments returns the names of a user's roles and effective groups
+// within an app, normalized to non-nil slices.
+func (s *SQLiteStore) TokenAssignments(ctx context.Context, userID, appID string) (roles, groups []string, err error) {
+	if roles, err = s.UserRoleNames(ctx, userID, appID); err != nil {
+		return nil, nil, fmt.Errorf("app store token assignments roles: %w", err)
+	}
+	if groups, err = s.EffectiveGroupNames(ctx, userID, appID); err != nil {
+		return nil, nil, fmt.Errorf("app store token assignments groups: %w", err)
+	}
+	if roles == nil {
+		roles = []string{}
+	}
+	if groups == nil {
+		groups = []string{}
+	}
+	return roles, groups, nil
+}
+
+// ListAppGrantsForUser returns all apps the given user has access to along with
+// their role names and effective group names in O(1) SQL queries.
+func (s *SQLiteStore) ListAppGrantsForUser(ctx context.Context, userID string) ([]*UserAppGrant, error) {
+	const appsQuery = `
+		SELECT ` + selectAppColumnsAliased + `, uaa.created_at
+		FROM apps a
+		INNER JOIN user_app_access uaa ON uaa.app_id = a.id
+		WHERE uaa.user_id = ?
+		ORDER BY a.name`
+
+	rows, err := s.db.QueryContext(ctx, appsQuery, userID)
+	if err != nil {
+		return nil, fmt.Errorf("app store list app grants for user: %w", err)
+	}
+	defer rows.Close()
+
+	var grants []*UserAppGrant
+	for rows.Next() {
+		a, grantedAt, err := scanAppWithTime(rows)
+		if err != nil {
+			return nil, fmt.Errorf("app store list app grants for user scan: %w", err)
+		}
+		grants = append(grants, &UserAppGrant{
+			App:       a,
+			Roles:     []string{},
+			Groups:    []string{},
+			GrantedAt: grantedAt,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("app store list app grants for user rows: %w", err)
+	}
+	if len(grants) == 0 {
+		return grants, nil
+	}
+
+	rolesByApp, err := s.stringMapByKey(ctx, "user app roles", `
+		SELECT ur.app_id, r.name
+		FROM user_app_roles ur
+		JOIN app_roles r ON r.id = ur.role_id AND r.app_id = ur.app_id
+		WHERE ur.user_id = ?
+		ORDER BY r.name`, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	groupsByApp, err := s.stringMapByKey(ctx, "user app groups", `
+		SELECT ug.app_id, g.name
+		FROM app_groups g
+		JOIN user_app_groups ug ON ug.group_id = g.id AND g.app_id = ug.app_id
+		WHERE ug.user_id = ?
+		UNION
+		SELECT ur.app_id, g.name
+		FROM app_groups g
+		JOIN app_role_groups rg ON rg.group_id = g.id
+		JOIN user_app_roles ur ON ur.role_id = rg.role_id AND g.app_id = ur.app_id
+		WHERE ur.user_id = ?
+		ORDER BY 2`, userID, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, g := range grants {
+		if r := rolesByApp[g.App.ID]; len(r) > 0 {
+			g.Roles = r
+		}
+		if gr := groupsByApp[g.App.ID]; len(gr) > 0 {
+			g.Groups = gr
+		}
+	}
+	return grants, nil
+}
+
+// ListUserGrantsForApp returns all users with access to appID along with their
+// role names and effective group names in O(1) SQL queries.
+func (s *SQLiteStore) ListUserGrantsForApp(ctx context.Context, appID string) ([]*AppUserGrant, error) {
+	accesses, err := s.ListUsersWithAccess(ctx, appID)
+	if err != nil {
+		return nil, fmt.Errorf("app store list user grants for app: %w", err)
+	}
+	if len(accesses) == 0 {
+		return nil, nil
+	}
+
+	rolesByUser, err := s.stringMapByKey(ctx, "app user roles", `
+		SELECT ur.user_id, r.name
+		FROM user_app_roles ur
+		JOIN app_roles r ON r.id = ur.role_id AND r.app_id = ur.app_id
+		WHERE ur.app_id = ?
+		ORDER BY r.name`, appID)
+	if err != nil {
+		return nil, err
+	}
+
+	groupsByUser, err := s.stringMapByKey(ctx, "app user groups", `
+		SELECT ug.user_id, g.name
+		FROM app_groups g
+		JOIN user_app_groups ug ON ug.group_id = g.id AND g.app_id = ug.app_id
+		WHERE ug.app_id = ?
+		UNION
+		SELECT ur.user_id, g.name
+		FROM app_groups g
+		JOIN app_role_groups rg ON rg.group_id = g.id
+		JOIN user_app_roles ur ON ur.role_id = rg.role_id AND g.app_id = ur.app_id
+		WHERE ur.app_id = ?
+		ORDER BY 2`, appID, appID)
+	if err != nil {
+		return nil, err
+	}
+
+	grants := make([]*AppUserGrant, 0, len(accesses))
+	for _, ua := range accesses {
+		roles := rolesByUser[ua.UserID]
+		if roles == nil {
+			roles = []string{}
+		}
+		groups := groupsByUser[ua.UserID]
+		if groups == nil {
+			groups = []string{}
+		}
+		grants = append(grants, &AppUserGrant{
+			UserID:    ua.UserID,
+			Roles:     roles,
+			Groups:    groups,
+			GrantedAt: ua.CreatedAt,
+		})
+	}
+	return grants, nil
+}
+
+func (s *SQLiteStore) stringMapByKey(ctx context.Context, label, query string, args ...any) (map[string][]string, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("app store %s: %w", label, err)
+	}
+	defer rows.Close()
+
+	out := make(map[string][]string)
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, fmt.Errorf("app store %s scan: %w", label, err)
+		}
+		out[k] = append(out[k], v)
+	}
+	return out, rows.Err()
+}
+
+func scanAppWithTime(s appScanner) (*App, time.Time, error) {
+	var a App
+	var isActive int
+	var oauthEnabled int
+	var bclSessionRequired int
+	var adminOnly int
+	var clientID sql.NullString
+	var clientSecretHash sql.NullString
+	var redirectURIsRaw string
+	var scopesRaw string
+	var resourcesRaw string
+	var grantedAt time.Time
+	err := s.Scan(
+		&a.ID, &a.Slug, &a.Name, &a.Description, &a.HostPattern, &a.DefaultURL,
+		&isActive, &a.SessionDurationHours, &a.CreatedAt, &a.UpdatedAt,
+		&clientID, &clientSecretHash, &redirectURIsRaw, &oauthEnabled,
+		&scopesRaw, &resourcesRaw,
+		&a.BackchannelLogoutURI, &bclSessionRequired,
+		&a.RequiredGroup, &a.RequiredRole, &a.AllowedCIDRs, &adminOnly,
+		&a.AllowedHours, &a.AllowedDays,
+		&grantedAt,
+	)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	populateAppFlags(&a, isActive, oauthEnabled, bclSessionRequired, adminOnly, clientID, clientSecretHash, redirectURIsRaw, scopesRaw, resourcesRaw)
+	return &a, grantedAt, nil
 }

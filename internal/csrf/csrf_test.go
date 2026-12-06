@@ -1,6 +1,7 @@
 package csrf
 
 import (
+	"context"
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
@@ -536,4 +537,143 @@ func TestProtectAnonymous_HostPrefixCookieName(t *testing.T) {
 			t.Error("expected plain-named CSRF cookie to be set")
 		}
 	})
+}
+
+func TestProtectAuthenticatedWithScope(t *testing.T) {
+	const sessionCookie = "passage_session"
+	const sessionToken = "scoped-session-token"
+
+	type ctxKey struct{}
+	withScope := func(ctx context.Context, scope string) context.Context {
+		return context.WithValue(ctx, ctxKey{}, scope)
+	}
+	scopeFn := func(ctx context.Context) string {
+		s, _ := ctx.Value(ctxKey{}).(string)
+		return s
+	}
+
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-CSRF-Context-Token", TokenFromContext(r.Context()))
+		w.WriteHeader(http.StatusOK)
+	})
+
+	scopedHandler := ProtectAuthenticatedWithScope(sessionCookie, scopeFn)(next)
+	unscopedHandler := ProtectAuthenticated(sessionCookie)(next)
+
+	// Obtain tokens for empty scope and for scope "user-a".
+	getToken := func(h http.Handler, scope string) string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.AddCookie(&http.Cookie{Name: sessionCookie, Value: sessionToken})
+		if scope != "" {
+			req = req.WithContext(withScope(req.Context(), scope))
+		}
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("GET status = %d, want 200", rr.Code)
+		}
+		tok := rr.Header().Get("X-CSRF-Context-Token")
+		if tok == "" {
+			t.Fatal("expected CSRF token in context")
+		}
+		return tok
+	}
+
+	emptyScopeTok := getToken(scopedHandler, "")
+	userATok := getToken(scopedHandler, "user-a")
+
+	tests := []struct {
+		name      string
+		handler   http.Handler
+		cookieVal string
+		reqScope  string
+		submitted string
+		useHeader bool
+		wantCode  int
+	}{
+		{
+			name:      "empty scope token valid on unscoped middleware",
+			handler:   unscopedHandler,
+			cookieVal: sessionToken,
+			submitted: emptyScopeTok,
+			wantCode:  http.StatusOK,
+		},
+		{
+			name:      "scoped token valid under matching scope",
+			handler:   scopedHandler,
+			cookieVal: sessionToken,
+			reqScope:  "user-a",
+			submitted: userATok,
+			wantCode:  http.StatusOK,
+		},
+		{
+			name:      "scoped token via header valid under matching scope",
+			handler:   scopedHandler,
+			cookieVal: sessionToken,
+			reqScope:  "user-a",
+			submitted: userATok,
+			useHeader: true,
+			wantCode:  http.StatusOK,
+		},
+		{
+			name:      "scoped token rejected under empty scope",
+			handler:   scopedHandler,
+			cookieVal: sessionToken,
+			reqScope:  "",
+			submitted: userATok,
+			wantCode:  http.StatusForbidden,
+		},
+		{
+			name:      "scoped token rejected under different scope",
+			handler:   scopedHandler,
+			cookieVal: sessionToken,
+			reqScope:  "user-b",
+			submitted: userATok,
+			wantCode:  http.StatusForbidden,
+		},
+		{
+			name:      "empty scope token rejected under active scope",
+			handler:   scopedHandler,
+			cookieVal: sessionToken,
+			reqScope:  "user-a",
+			submitted: emptyScopeTok,
+			wantCode:  http.StatusForbidden,
+		},
+		{
+			name:      "missing session cookie returns 403",
+			handler:   scopedHandler,
+			cookieVal: "",
+			reqScope:  "user-a",
+			submitted: userATok,
+			wantCode:  http.StatusForbidden,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var req *http.Request
+			if tc.useHeader {
+				req = httptest.NewRequest(http.MethodPost, "/action", strings.NewReader(""))
+				req.Header.Set(HeaderName, tc.submitted)
+			} else {
+				form := url.Values{FieldName: {tc.submitted}}
+				req = httptest.NewRequest(http.MethodPost, "/action", strings.NewReader(form.Encode()))
+				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			}
+			if tc.cookieVal != "" {
+				req.AddCookie(&http.Cookie{Name: sessionCookie, Value: tc.cookieVal})
+			}
+			if tc.reqScope != "" {
+				req = req.WithContext(withScope(req.Context(), tc.reqScope))
+			}
+
+			rr := httptest.NewRecorder()
+			tc.handler.ServeHTTP(rr, req)
+
+			if rr.Code != tc.wantCode {
+				t.Errorf("POST status = %d, want %d", rr.Code, tc.wantCode)
+			}
+		})
+	}
 }

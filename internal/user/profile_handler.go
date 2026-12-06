@@ -13,10 +13,11 @@ import (
 // profileData is the render data for the self-service profile page.
 type profileData struct {
 	web.Themed
-	User      *User
-	Themes    []theme.Theme
-	Flash     *Flash
-	CSRFToken string
+	User          *User
+	Themes        []theme.Theme
+	Flash         *Flash
+	CSRFToken     string
+	Impersonation web.ImpersonationInfo
 }
 
 // GetProfile renders the account details page. It is reachable by clicking the
@@ -39,11 +40,12 @@ func (h *Handler) GetProfile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.render(w, r, "profile.html", profileData{
-		Themed:    web.NewThemed(u.Theme),
-		User:      u,
-		Themes:    theme.All,
-		Flash:     flash,
-		CSRFToken: csrf.TokenFromContext(r.Context()),
+		Themed:        web.NewThemed(u.Theme),
+		User:          u,
+		Themes:        theme.All,
+		Flash:         flash,
+		CSRFToken:     csrf.TokenFromContext(r.Context()),
+		Impersonation: h.impersonation(r),
 	})
 }
 

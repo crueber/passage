@@ -50,13 +50,15 @@ func (s *SQLiteStore) CreateCode(ctx context.Context, c *Code) error {
 	const query = `
 		INSERT INTO oauth_codes (code, app_id, user_id, redirect_uri, scopes, nonce, auth_time,
 		                         resource, code_challenge, code_challenge_method,
+		                         session_id, impersonated_by,
 		                         expires_at, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 	_, err = s.db.ExecContext(ctx, query,
 		c.Code, c.AppID, c.UserID, c.RedirectURI, c.Scopes,
 		c.Nonce, c.AuthTime.UTC(), c.Resource,
 		c.CodeChallenge, string(c.CodeChallengeMethod),
+		c.SessionID, c.ImpersonatedBy,
 		c.ExpiresAt.UTC(), c.CreatedAt.UTC(), now,
 	)
 	if err != nil {
@@ -70,7 +72,7 @@ func (s *SQLiteStore) CreateCode(ctx context.Context, c *Code) error {
 func (s *SQLiteStore) GetCode(ctx context.Context, code string) (*Code, error) {
 	const query = `
 		SELECT code, app_id, user_id, redirect_uri, scopes, nonce, auth_time, resource,
-		       code_challenge, code_challenge_method,
+		       code_challenge, code_challenge_method, session_id, impersonated_by,
 		       expires_at, used_at, created_at
 		FROM oauth_codes WHERE code = ?`
 
@@ -82,7 +84,7 @@ func (s *SQLiteStore) GetCode(ctx context.Context, code string) (*Code, error) {
 	err := row.Scan(
 		&c.Code, &c.AppID, &c.UserID, &c.RedirectURI, &c.Scopes,
 		&c.Nonce, &c.AuthTime, &c.Resource,
-		&codeChallenge, &codeChallengeMethod,
+		&codeChallenge, &codeChallengeMethod, &c.SessionID, &c.ImpersonatedBy,
 		&c.ExpiresAt, &usedAt, &c.CreatedAt,
 	)
 	if err != nil {
@@ -308,9 +310,10 @@ func (s *SQLiteStore) DeleteRefreshFamily(ctx context.Context, familyID string) 
 }
 
 // DeleteExpired removes expired authorization codes, access tokens, refresh
-// tokens, and denylisted JTIs. Used authorization codes are removed immediately,
-// while used refresh tokens are retained until expires_at so OAuth 2.1 §6.1
-// reuse detection continues to fire for the full lifetime of a rotation chain.
+// tokens, denylisted JTIs, and back-channel logout session rows. Used
+// authorization codes are removed immediately, while used refresh tokens are
+// retained until expires_at so OAuth 2.1 §6.1 reuse detection continues to fire
+// for the full lifetime of a rotation chain.
 func (s *SQLiteStore) DeleteExpired(ctx context.Context) error {
 	now := time.Now().UTC()
 	queries := []string{
@@ -318,12 +321,153 @@ func (s *SQLiteStore) DeleteExpired(ctx context.Context) error {
 		`DELETE FROM oauth_tokens WHERE expires_at < ?`,
 		`DELETE FROM oauth_refresh_tokens WHERE expires_at < ?`,
 		`DELETE FROM oauth_revoked_jti WHERE expires_at < ?`,
+		`DELETE FROM oauth_backchannel_sessions WHERE expires_at < ?`,
 	}
 
 	for _, q := range queries {
 		if _, err := s.db.ExecContext(ctx, q, now); err != nil {
 			return fmt.Errorf("oauth store delete expired: %w", err)
 		}
+	}
+	return nil
+}
+
+// DeleteCodesByUser removes all authorization codes belonging to userID.
+func (s *SQLiteStore) DeleteCodesByUser(ctx context.Context, userID string) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM oauth_codes WHERE user_id = ?`, userID); err != nil {
+		return fmt.Errorf("oauth store delete codes by user: %w", err)
+	}
+	return nil
+}
+
+// DeleteTokensByUser removes all opaque access tokens belonging to userID.
+func (s *SQLiteStore) DeleteTokensByUser(ctx context.Context, userID string) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM oauth_tokens WHERE user_id = ?`, userID); err != nil {
+		return fmt.Errorf("oauth store delete tokens by user: %w", err)
+	}
+	return nil
+}
+
+// DeleteRefreshTokensByUser removes all refresh tokens belonging to userID.
+func (s *SQLiteStore) DeleteRefreshTokensByUser(ctx context.Context, userID string) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM oauth_refresh_tokens WHERE user_id = ?`, userID); err != nil {
+		return fmt.Errorf("oauth store delete refresh tokens by user: %w", err)
+	}
+	return nil
+}
+
+// DeleteCodesByUserAndApp removes all authorization codes for (userID, appID).
+func (s *SQLiteStore) DeleteCodesByUserAndApp(ctx context.Context, userID, appID string) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM oauth_codes WHERE user_id = ? AND app_id = ?`, userID, appID); err != nil {
+		return fmt.Errorf("oauth store delete codes by user and app: %w", err)
+	}
+	return nil
+}
+
+// DeleteTokensByUserAndApp removes all opaque access tokens for (userID, appID).
+func (s *SQLiteStore) DeleteTokensByUserAndApp(ctx context.Context, userID, appID string) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM oauth_tokens WHERE user_id = ? AND app_id = ?`, userID, appID); err != nil {
+		return fmt.Errorf("oauth store delete tokens by user and app: %w", err)
+	}
+	return nil
+}
+
+// DeleteRefreshTokensByUserAndApp removes all refresh tokens for (userID, appID).
+func (s *SQLiteStore) DeleteRefreshTokensByUserAndApp(ctx context.Context, userID, appID string) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM oauth_refresh_tokens WHERE user_id = ? AND app_id = ?`, userID, appID); err != nil {
+		return fmt.Errorf("oauth store delete refresh tokens by user and app: %w", err)
+	}
+	return nil
+}
+
+// UpsertBackchannelSession records or refreshes an OIDC client session
+// associated with a Passage browser session for back-channel logout.
+func (s *SQLiteStore) UpsertBackchannelSession(ctx context.Context, sessionID, userID, appID string, expiresAt time.Time) error {
+	now := time.Now().UTC()
+	const query = `
+		INSERT INTO oauth_backchannel_sessions (session_id, user_id, app_id, created_at, expires_at)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(session_id, user_id, app_id) DO UPDATE SET expires_at = excluded.expires_at`
+	if _, err := s.db.ExecContext(ctx, query, sessionID, userID, appID, now, expiresAt.UTC()); err != nil {
+		return fmt.Errorf("oauth store upsert backchannel session: %w", err)
+	}
+	return nil
+}
+
+// ListBackchannelSessionsBySession returns all non-expired back-channel logout
+// session rows for the given browser session and user.
+func (s *SQLiteStore) ListBackchannelSessionsBySession(ctx context.Context, sessionID, userID string) ([]BackchannelSession, error) {
+	const query = `
+		SELECT session_id, user_id, app_id, created_at, expires_at
+		FROM oauth_backchannel_sessions
+		WHERE session_id = ? AND user_id = ? AND expires_at > ?
+		ORDER BY created_at ASC`
+	return s.listBackchannelSessions(ctx, "by session", query, sessionID, userID, time.Now().UTC())
+}
+
+// ListBackchannelSessionsByUser returns all non-expired back-channel logout
+// session rows for userID.
+func (s *SQLiteStore) ListBackchannelSessionsByUser(ctx context.Context, userID string) ([]BackchannelSession, error) {
+	const query = `
+		SELECT session_id, user_id, app_id, created_at, expires_at
+		FROM oauth_backchannel_sessions
+		WHERE user_id = ? AND expires_at > ?
+		ORDER BY created_at ASC`
+	return s.listBackchannelSessions(ctx, "by user", query, userID, time.Now().UTC())
+}
+
+// ListBackchannelSessionsByUserAndApp returns all non-expired back-channel
+// logout session rows for (userID, appID).
+func (s *SQLiteStore) ListBackchannelSessionsByUserAndApp(ctx context.Context, userID, appID string) ([]BackchannelSession, error) {
+	const query = `
+		SELECT session_id, user_id, app_id, created_at, expires_at
+		FROM oauth_backchannel_sessions
+		WHERE user_id = ? AND app_id = ? AND expires_at > ?
+		ORDER BY created_at ASC`
+	return s.listBackchannelSessions(ctx, "by user and app", query, userID, appID, time.Now().UTC())
+}
+
+func (s *SQLiteStore) listBackchannelSessions(ctx context.Context, label, query string, args ...any) ([]BackchannelSession, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("oauth store list backchannel sessions %s: %w", label, err)
+	}
+	defer rows.Close()
+
+	var out []BackchannelSession
+	for rows.Next() {
+		var bs BackchannelSession
+		if err := rows.Scan(&bs.SessionID, &bs.UserID, &bs.AppID, &bs.CreatedAt, &bs.ExpiresAt); err != nil {
+			return nil, fmt.Errorf("oauth store list backchannel sessions %s scan: %w", label, err)
+		}
+		out = append(out, bs)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("oauth store list backchannel sessions %s rows: %w", label, err)
+	}
+	return out, nil
+}
+
+// DeleteBackchannelSessionsBySession removes back-channel logout rows for (sessionID, userID).
+func (s *SQLiteStore) DeleteBackchannelSessionsBySession(ctx context.Context, sessionID, userID string) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM oauth_backchannel_sessions WHERE session_id = ? AND user_id = ?`, sessionID, userID); err != nil {
+		return fmt.Errorf("oauth store delete backchannel sessions by session: %w", err)
+	}
+	return nil
+}
+
+// DeleteBackchannelSessionsByUser removes all back-channel logout rows for userID.
+func (s *SQLiteStore) DeleteBackchannelSessionsByUser(ctx context.Context, userID string) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM oauth_backchannel_sessions WHERE user_id = ?`, userID); err != nil {
+		return fmt.Errorf("oauth store delete backchannel sessions by user: %w", err)
+	}
+	return nil
+}
+
+// DeleteBackchannelSessionsByUserAndApp removes all back-channel logout rows for (userID, appID).
+func (s *SQLiteStore) DeleteBackchannelSessionsByUserAndApp(ctx context.Context, userID, appID string) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM oauth_backchannel_sessions WHERE user_id = ? AND app_id = ?`, userID, appID); err != nil {
+		return fmt.Errorf("oauth store delete backchannel sessions by user and app: %w", err)
 	}
 	return nil
 }

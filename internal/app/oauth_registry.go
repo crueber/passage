@@ -84,3 +84,23 @@ func ValidateResourceURI(raw string) error {
 	}
 	return nil
 }
+
+// ValidateBackchannelLogoutURI reports whether raw is empty or a valid http or
+// https URL with a non-empty host for OIDC Back-Channel Logout 1.0.
+func ValidateBackchannelLogoutURI(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return fmt.Errorf("backchannel_logout_uri %q is not a valid URL: %w", raw, err)
+	}
+	if !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+		return fmt.Errorf("backchannel_logout_uri %q must use http or https", raw)
+	}
+	if u.Host == "" {
+		return fmt.Errorf("backchannel_logout_uri %q must include a host", raw)
+	}
+	return nil
+}

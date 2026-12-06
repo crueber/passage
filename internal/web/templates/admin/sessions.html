@@ -5,6 +5,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Sessions — Passage Admin</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/favicon.ico" sizes="32x32">
   <link rel="stylesheet" href="/static/passage.css">
   <link rel="stylesheet" href="/static/themes.css">
   <meta name="htmx-config" content='{"includeIndicatorStyles":false}'>
@@ -38,7 +40,12 @@
       <tbody>
         {{range .Sessions}}
         <tr>
-          <td class="font-medium">{{.Username}}</td>
+          <td class="font-medium">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span>{{.Username}}</span>
+              {{if .ImpersonatingUsername}}<span class="badge badge-amber">Impersonating {{.ImpersonatingUsername}}</span>{{end}}
+            </div>
+          </td>
           <td class="td-mono">{{.Session.IPAddress}}</td>
           <td class="text-ink" title="{{.Session.UserAgent}}">{{.Device}}</td>
           <td class="td-mono">{{.Session.CreatedAt.Format "2006-01-02 15:04"}}</td>

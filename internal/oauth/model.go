@@ -159,6 +159,13 @@ type Code struct {
 	// CodeChallengeMethod is "S256". Empty when CodeChallenge is empty.
 	CodeChallengeMethod PKCEMethod
 
+	// SessionID is the Passage browser session PublicID (used for OIDC
+	// Back-Channel Logout sid and session tracking).
+	SessionID string
+	// ImpersonatedBy is the acting admin user ID when this authorization was
+	// issued under an impersonated session; empty otherwise.
+	ImpersonatedBy string
+
 	ExpiresAt time.Time
 	UsedAt    *time.Time
 	CreatedAt time.Time
@@ -198,6 +205,17 @@ type TokenResponse struct {
 	Scope        string `json:"scope"`
 }
 
+// BackchannelSession tracks an OIDC client session tied to a Passage browser
+// session so back-channel logout tokens can be dispatched on logout or
+// deprovisioning.
+type BackchannelSession struct {
+	SessionID string
+	UserID    string
+	AppID     string
+	CreatedAt time.Time
+	ExpiresAt time.Time
+}
+
 // Store is the persistence interface for OAuth artifacts.
 // Defined here, at the consumer boundary, per Go convention.
 type Store interface {
@@ -223,6 +241,23 @@ type Store interface {
 	// DeleteRefreshFamily removes every refresh token in a rotation family.
 	// Used for revocation (RFC 7009) and reuse detection.
 	DeleteRefreshFamily(ctx context.Context, familyID string) error
+
+	// Bulk user / user+app revocation
+	DeleteCodesByUser(ctx context.Context, userID string) error
+	DeleteTokensByUser(ctx context.Context, userID string) error
+	DeleteRefreshTokensByUser(ctx context.Context, userID string) error
+	DeleteCodesByUserAndApp(ctx context.Context, userID, appID string) error
+	DeleteTokensByUserAndApp(ctx context.Context, userID, appID string) error
+	DeleteRefreshTokensByUserAndApp(ctx context.Context, userID, appID string) error
+
+	// Back-channel logout sessions
+	UpsertBackchannelSession(ctx context.Context, sessionID, userID, appID string, expiresAt time.Time) error
+	ListBackchannelSessionsBySession(ctx context.Context, sessionID, userID string) ([]BackchannelSession, error)
+	ListBackchannelSessionsByUser(ctx context.Context, userID string) ([]BackchannelSession, error)
+	ListBackchannelSessionsByUserAndApp(ctx context.Context, userID, appID string) ([]BackchannelSession, error)
+	DeleteBackchannelSessionsBySession(ctx context.Context, sessionID, userID string) error
+	DeleteBackchannelSessionsByUser(ctx context.Context, userID string) error
+	DeleteBackchannelSessionsByUserAndApp(ctx context.Context, userID, appID string) error
 
 	// Cleanup
 	DeleteExpired(ctx context.Context) error

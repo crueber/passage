@@ -195,9 +195,30 @@ func (h *Handler) PostLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 // GetLogout revokes the current session, clears the cookie, and redirects to /login.
+// When the current session is impersonating another user, it ends impersonation
+// instead of revoking the admin's own session and redirects to /admin/users.
 func (h *Handler) GetLogout(w http.ResponseWriter, r *http.Request) {
 	cookie, err := r.Cookie(h.cfg.Session.EffectiveCookieName())
 	if err == nil && cookie.Value != "" {
+		impersonating := false
+		if h.sessionInspector != nil {
+			if info, valErr := h.sessionInspector(r.Context(), cookie.Value); valErr == nil {
+				impersonating = info.IsImpersonating
+			}
+		} else if h.impersonation(r).Active {
+			impersonating = true
+		}
+
+		if impersonating {
+			if stopper, ok := h.sessions.(impersonationStopper); ok {
+				if stopErr := stopper.StopImpersonation(r.Context(), cookie.Value); stopErr != nil {
+					h.logger.Warn("stop impersonation on logout", "error", stopErr)
+				}
+			}
+			http.Redirect(w, r, "/admin/users", http.StatusSeeOther)
+			return
+		}
+
 		outcome := authlog.OutcomeSuccess
 		detail := ""
 		if err := h.sessions.RevokeSession(r.Context(), cookie.Value); err != nil {

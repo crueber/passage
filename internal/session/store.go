@@ -12,7 +12,7 @@ import (
 
 // sessionColumns lists the session columns in scanSession order. Keep the two
 // in sync; SELECTs should use this list rather than repeating it.
-const sessionColumns = `id, public_id, user_id, app_id, ip_address, user_agent, expires_at, created_at, last_used_at`
+const sessionColumns = `id, public_id, user_id, app_id, ip_address, user_agent, expires_at, created_at, last_used_at, impersonating_user_id, impersonation_expires_at`
 
 // SQLiteStore implements Store using a SQLite database.
 type SQLiteStore struct {
@@ -38,14 +38,19 @@ func (s *SQLiteStore) Create(ctx context.Context, sess *Session) error {
 	if sess.LastUsedAt.IsZero() {
 		sess.LastUsedAt = sess.CreatedAt
 	}
+	var impExp sql.NullTime
+	if !sess.ImpersonationExpiresAt.IsZero() {
+		impExp = sql.NullTime{Time: sess.ImpersonationExpiresAt.UTC(), Valid: true}
+	}
 	const query = `
-		INSERT INTO sessions (id, public_id, user_id, app_id, ip_address, user_agent, expires_at, created_at, last_used_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		INSERT INTO sessions (id, public_id, user_id, app_id, ip_address, user_agent, expires_at, created_at, last_used_at, impersonating_user_id, impersonation_expires_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 	_, err := s.db.ExecContext(ctx, query,
 		sess.ID, sess.PublicID, sess.UserID, sess.AppID,
 		sess.IPAddress, sess.UserAgent,
 		sess.ExpiresAt.UTC(), sess.CreatedAt.UTC(), sess.LastUsedAt.UTC(),
+		sess.ImpersonatingUserID, impExp,
 	)
 	if err != nil {
 		return fmt.Errorf("session store create: %w", err)
@@ -61,6 +66,18 @@ func (s *SQLiteStore) GetByID(ctx context.Context, id string) (*Session, error) 
 	sess, err := scanSession(row)
 	if err != nil {
 		return nil, fmt.Errorf("session store get by id: %w", err)
+	}
+	return sess, nil
+}
+
+// GetByPublicID looks up a session by its public (non-secret) identifier.
+func (s *SQLiteStore) GetByPublicID(ctx context.Context, publicID string) (*Session, error) {
+	query := `SELECT ` + sessionColumns + ` FROM sessions WHERE public_id = ?`
+
+	row := s.db.QueryRowContext(ctx, query, publicID)
+	sess, err := scanSession(row)
+	if err != nil {
+		return nil, fmt.Errorf("session store get by public id: %w", err)
 	}
 	return sess, nil
 }
@@ -180,6 +197,32 @@ func (s *SQLiteStore) DeleteIdleBefore(ctx context.Context, cutoff time.Time) er
 	return nil
 }
 
+// SetImpersonation records an active impersonation target and expiry on a session.
+func (s *SQLiteStore) SetImpersonation(ctx context.Context, sessionID, targetUserID string, expiresAt time.Time) error {
+	const query = `UPDATE sessions SET impersonating_user_id = ?, impersonation_expires_at = ? WHERE id = ?`
+	res, err := s.db.ExecContext(ctx, query, targetUserID, expiresAt.UTC(), sessionID)
+	if err != nil {
+		return fmt.Errorf("session store set impersonation: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("session store set impersonation rows affected: %w", err)
+	}
+	if n == 0 {
+		return fmt.Errorf("session store set impersonation: %w", ErrSessionNotFound)
+	}
+	return nil
+}
+
+// ClearImpersonation removes any impersonation state from a session.
+func (s *SQLiteStore) ClearImpersonation(ctx context.Context, sessionID string) error {
+	const query = `UPDATE sessions SET impersonating_user_id = NULL, impersonation_expires_at = NULL WHERE id = ?`
+	if _, err := s.db.ExecContext(ctx, query, sessionID); err != nil {
+		return fmt.Errorf("session store clear impersonation: %w", err)
+	}
+	return nil
+}
+
 // sessionScanner is satisfied by both *sql.Row and *sql.Rows.
 type sessionScanner interface {
 	Scan(dest ...any) error
@@ -206,10 +249,13 @@ func scanSession(s sessionScanner) (*Session, error) {
 	var sess Session
 	var appID sql.NullString
 	var lastUsedAt sql.NullTime
+	var impUserID sql.NullString
+	var impExpiresAt sql.NullTime
 	err := s.Scan(
 		&sess.ID, &sess.PublicID, &sess.UserID, &appID,
 		&sess.IPAddress, &sess.UserAgent,
 		&sess.ExpiresAt, &sess.CreatedAt, &lastUsedAt,
+		&impUserID, &impExpiresAt,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -222,6 +268,12 @@ func scanSession(s sessionScanner) (*Session, error) {
 	}
 	if lastUsedAt.Valid {
 		sess.LastUsedAt = lastUsedAt.Time
+	}
+	if impUserID.Valid {
+		sess.ImpersonatingUserID = &impUserID.String
+	}
+	if impExpiresAt.Valid {
+		sess.ImpersonationExpiresAt = impExpiresAt.Time
 	}
 	return &sess, nil
 }

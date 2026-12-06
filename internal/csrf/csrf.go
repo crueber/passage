@@ -161,18 +161,32 @@ func serveWithCSRF(w http.ResponseWriter, r *http.Request, next http.Handler, si
 //
 // sessionCookieName must match the name used to set the session cookie.
 func ProtectAuthenticated(sessionCookieName string) func(http.Handler) http.Handler {
+	return protectAuthenticated(sessionCookieName, nil)
+}
+
+// ProtectAuthenticatedWithScope behaves like ProtectAuthenticated, but mixes
+// any non-empty scope returned by scopeFn into the HMAC signing key so CSRF
+// tokens are bound to both the session and the active scope.
+func ProtectAuthenticatedWithScope(sessionCookieName string, scopeFn func(context.Context) string) func(http.Handler) http.Handler {
+	return protectAuthenticated(sessionCookieName, scopeFn)
+}
+
+func protectAuthenticated(sessionCookieName string, scopeFn func(context.Context) string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			sessionToken := ""
-			if c, err := r.Cookie(sessionCookieName); err == nil {
-				sessionToken = c.Value
-			}
-			if sessionToken == "" {
+			cookie, err := r.Cookie(sessionCookieName)
+			if err != nil || cookie.Value == "" {
 				// No session cookie present — cannot generate a session-bound token.
 				http.Error(w, "Forbidden", http.StatusForbidden)
 				return
 			}
-			serveWithCSRF(w, r, next, sessionToken)
+			signingKey := cookie.Value
+			if scopeFn != nil {
+				if scope := scopeFn(r.Context()); scope != "" {
+					signingKey = cookie.Value + ":" + scope
+				}
+			}
+			serveWithCSRF(w, r, next, signingKey)
 		})
 	}
 }

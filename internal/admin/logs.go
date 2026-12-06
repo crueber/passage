@@ -1,21 +1,42 @@
 package admin
 
-import "net/http"
+import (
+	"net/http"
 
-// Log tabs. The two logs share one page and one nav entry; the tab decides
+	"github.com/crueber/passage/internal/csrf"
+	"github.com/crueber/passage/internal/webhook"
+)
+
+// Log tabs. The logs share one page and one nav entry; the tab decides
 // which table is rendered.
 const (
-	logTabSignins = "signins"
-	logTabAdmin   = "admin"
+	logTabSignins  = "signins"
+	logTabAdmin    = "admin"
+	logTabWebhooks = "webhooks"
 )
 
 // logsData is the template data for the combined logs page. Exactly one of the
 // nested structs is populated, matching the active tab.
 type logsData struct {
 	basePage
-	Tab    string
-	Signin securityLogData
-	Admin  auditLogData
+	Tab      string
+	Signin   securityLogData
+	Admin    auditLogData
+	Webhooks webhookLogsData
+}
+
+// webhookDeliveryRow pairs a delivery view with its resolved app name.
+type webhookDeliveryRow struct {
+	*webhook.DeliveryView
+	AppName string
+}
+
+// webhookLogsData is the template data for the webhook deliveries log tab.
+type webhookLogsData struct {
+	CSRFToken   string
+	Deliveries  []webhookDeliveryRow
+	Pager       pagination
+	Unavailable bool
 }
 
 // auditLogData is the template data for the admin actions log tab.
@@ -31,11 +52,82 @@ type auditLogData struct {
 // missing tab falls back to sign-ins, so a stale link still lands somewhere
 // useful.
 func (h *Handler) GetLogs(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Query().Get("tab") == logTabAdmin {
+	switch r.URL.Query().Get("tab") {
+	case logTabAdmin:
 		h.GetAuditLog(w, r)
+	case logTabWebhooks:
+		h.GetWebhookLogs(w, r)
+	default:
+		h.GetSecurityLog(w, r)
+	}
+}
+
+// GetWebhookLogs renders the lifecycle webhook deliveries log tab.
+func (h *Handler) GetWebhookLogs(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	if h.webhooks == nil {
+		h.render(w, r, "admin-logs", logsData{
+			basePage: h.baseQueryFlash(r, "logs"),
+			Tab:      logTabWebhooks,
+			Webhooks: webhookLogsData{
+				CSRFToken:   csrf.TokenFromContext(ctx),
+				Unavailable: true,
+			},
+		})
 		return
 	}
-	h.GetSecurityLog(w, r)
+
+	_, total, err := h.webhooks.ListDeliveries(ctx, 1, 0)
+	if err != nil {
+		h.logger.Error("admin: count webhook deliveries", "error", err)
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		return
+	}
+
+	q := r.URL.Query()
+	pq := cloneQuery(q)
+	pq.Set("tab", logTabWebhooks)
+	pager := h.paginationFor(w, r, pq, "/admin/logs", "page", "per_page", total, pageSizeLogsWebhooks)
+
+	deliveries, _, err := h.webhooks.ListDeliveries(ctx, pager.Size, (pager.Page-1)*pager.Size)
+	if err != nil {
+		h.logger.Error("admin: list webhook deliveries", "error", err)
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		return
+	}
+
+	appNames := make(map[string]string)
+	if _, appsByID, appErr := h.loadAppsIndex(ctx); appErr == nil {
+		for id, a := range appsByID {
+			appNames[id] = a.Name
+		}
+	}
+
+	rows := make([]webhookDeliveryRow, len(deliveries))
+	for i, d := range deliveries {
+		appName := ""
+		if d.AppID != nil {
+			if name, ok := appNames[*d.AppID]; ok {
+				appName = name
+			} else {
+				appName = *d.AppID
+			}
+		}
+		rows[i] = webhookDeliveryRow{
+			DeliveryView: d,
+			AppName:      appName,
+		}
+	}
+
+	h.render(w, r, "admin-logs", logsData{
+		basePage: h.baseQueryFlash(r, "logs"),
+		Tab:      logTabWebhooks,
+		Webhooks: webhookLogsData{
+			CSRFToken:  csrf.TokenFromContext(ctx),
+			Deliveries: rows,
+			Pager:      pager,
+		},
+	})
 }
 
 // GetAuditLog renders the admin audit log page.

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -555,6 +556,21 @@ func (s *SQLiteStore) GetInvitation(ctx context.Context, token string) (*Invitat
 	return inv, nil
 }
 
+// GetInvitationByID looks up an invitation by its ID, whether or not it is
+// still pending. Unlike the token lookup this is not a capability: callers are
+// already trusted with the invitation's ID.
+func (s *SQLiteStore) GetInvitationByID(ctx context.Context, id string) (*Invitation, error) {
+	const query = `
+		SELECT id, token, email, name, invited_by, expires_at, accepted_at, created_at
+		FROM invitations WHERE id = ?`
+	row := s.db.QueryRowContext(ctx, query, id)
+	inv, err := scanInvitation(row)
+	if err != nil {
+		return nil, fmt.Errorf("get invitation by id: %w", err)
+	}
+	return inv, nil
+}
+
 // MarkInvitationAccepted atomically consumes an invitation. A token that is
 // already consumed (or has vanished) changes no rows, which closes the
 // double-accept window between two concurrent clicks.
@@ -631,6 +647,190 @@ func (s *SQLiteStore) DeleteExpiredInvitations(ctx context.Context) error {
 		return fmt.Errorf("delete expired invitations: %w", err)
 	}
 	return nil
+}
+
+// SetInvitationAccess replaces everything staged on one invitation: the rows
+// for all three staging tables are deleted and reinserted in one transaction,
+// so a rejected id leaves the previous staging untouched. Group and role ids
+// are inserted through a join on their own app, so a pair whose app does not
+// match stores nothing and is reported as an error rather than trusted from the
+// form.
+func (s *SQLiteStore) SetInvitationAccess(ctx context.Context, invitationID string, access []InvitationAccess) error {
+	// Merge duplicate app entries and drop duplicate group/role ids so a
+	// repeated form value cannot look like a wrong-app pair to the join below.
+	type staged struct {
+		groups map[string]struct{}
+		roles  map[string]struct{}
+	}
+	apps := make([]string, 0, len(access))
+	stagedByApp := make(map[string]*staged, len(access))
+	for _, a := range access {
+		st, ok := stagedByApp[a.AppID]
+		if !ok {
+			st = &staged{groups: make(map[string]struct{}), roles: make(map[string]struct{})}
+			stagedByApp[a.AppID] = st
+			apps = append(apps, a.AppID)
+		}
+		for _, gid := range a.GroupIDs {
+			st.groups[gid] = struct{}{}
+		}
+		for _, rid := range a.RoleIDs {
+			st.roles[rid] = struct{}{}
+		}
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store invitation access begin: %w", err)
+	}
+	// Rollback after a successful commit is a no-op; the error is deliberately
+	// ignored so it cannot mask the real result.
+	defer func() { _ = tx.Rollback() }()
+
+	for _, q := range []string{
+		`DELETE FROM invitation_app_access WHERE invitation_id = ?`,
+		`DELETE FROM invitation_app_groups WHERE invitation_id = ?`,
+		`DELETE FROM invitation_app_roles WHERE invitation_id = ?`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, invitationID); err != nil {
+			return fmt.Errorf("store invitation access clear: %w", err)
+		}
+	}
+
+	now := time.Now().UTC()
+	for _, appID := range apps {
+		const accessQuery = `
+			INSERT INTO invitation_app_access (invitation_id, app_id, created_at)
+			VALUES (?, ?, ?)`
+		if _, err := tx.ExecContext(ctx, accessQuery, invitationID, appID, now); err != nil {
+			return fmt.Errorf("store invitation access insert app %q: %w", appID, err)
+		}
+
+		st := stagedByApp[appID]
+
+		const groupQuery = `
+			INSERT OR IGNORE INTO invitation_app_groups (invitation_id, app_id, group_id, created_at)
+			SELECT ?, g.app_id, g.id, ? FROM app_groups g WHERE g.id = ? AND g.app_id = ?`
+		for _, gid := range sortedSet(st.groups) {
+			res, err := tx.ExecContext(ctx, groupQuery, invitationID, now, gid, appID)
+			if err != nil {
+				return fmt.Errorf("store invitation access insert group %q: %w", gid, err)
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("store invitation access group rows affected: %w", err)
+			}
+			if n == 0 {
+				return fmt.Errorf("store invitation access: group %q does not belong to app %q", gid, appID)
+			}
+		}
+
+		const roleQuery = `
+			INSERT OR IGNORE INTO invitation_app_roles (invitation_id, app_id, role_id, created_at)
+			SELECT ?, r.app_id, r.id, ? FROM app_roles r WHERE r.id = ? AND r.app_id = ?`
+		for _, rid := range sortedSet(st.roles) {
+			res, err := tx.ExecContext(ctx, roleQuery, invitationID, now, rid, appID)
+			if err != nil {
+				return fmt.Errorf("store invitation access insert role %q: %w", rid, err)
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("store invitation access role rows affected: %w", err)
+			}
+			if n == 0 {
+				return fmt.Errorf("store invitation access: role %q does not belong to app %q", rid, appID)
+			}
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store invitation access commit: %w", err)
+	}
+	return nil
+}
+
+// GetInvitationAccess returns the access staged on an invitation, one entry per
+// app that has any staged row (an access-only app carries empty slices), in
+// ascending app order with ids ascending inside each entry.
+func (s *SQLiteStore) GetInvitationAccess(ctx context.Context, invitationID string) ([]InvitationAccess, error) {
+	byApp := make(map[string]*InvitationAccess)
+
+	ensure := func(appID string) *InvitationAccess {
+		a, ok := byApp[appID]
+		if !ok {
+			a = &InvitationAccess{AppID: appID}
+			byApp[appID] = a
+		}
+		return a
+	}
+
+	const accessQuery = `SELECT app_id, '' FROM invitation_app_access WHERE invitation_id = ?`
+	if err := s.eachStagedID(ctx, accessQuery, invitationID, func(appID, _ string) error {
+		ensure(appID)
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("get invitation access: %w", err)
+	}
+
+	const groupQuery = `SELECT app_id, group_id FROM invitation_app_groups WHERE invitation_id = ?`
+	if err := s.eachStagedID(ctx, groupQuery, invitationID, func(appID, groupID string) error {
+		a := ensure(appID)
+		a.GroupIDs = append(a.GroupIDs, groupID)
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("get invitation access groups: %w", err)
+	}
+
+	const roleQuery = `SELECT app_id, role_id FROM invitation_app_roles WHERE invitation_id = ?`
+	if err := s.eachStagedID(ctx, roleQuery, invitationID, func(appID, roleID string) error {
+		a := ensure(appID)
+		a.RoleIDs = append(a.RoleIDs, roleID)
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("get invitation access roles: %w", err)
+	}
+
+	out := make([]InvitationAccess, 0, len(byApp))
+	for _, a := range byApp {
+		sort.Strings(a.GroupIDs)
+		sort.Strings(a.RoleIDs)
+		out = append(out, *a)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].AppID < out[j].AppID })
+	return out, nil
+}
+
+// eachStagedID runs a two-column staging query and calls fn for each row. The
+// rows are closed before returning, so the next query on the single SQLite
+// connection can run.
+func (s *SQLiteStore) eachStagedID(ctx context.Context, query, invitationID string, fn func(appID, id string) error) error {
+	rows, err := s.db.QueryContext(ctx, query, invitationID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var appID, id string
+		if err := rows.Scan(&appID, &id); err != nil {
+			return err
+		}
+		if err := fn(appID, id); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// sortedSet returns the members of a set as a sorted slice for deterministic
+// SQL execution and error messages.
+func sortedSet(set map[string]struct{}) []string {
+	out := make([]string, 0, len(set))
+	for id := range set {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // scanInvitation scans an invitation from a row result.

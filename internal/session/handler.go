@@ -55,10 +55,11 @@ type SessionView struct {
 // sessionsPageData is the template data for the sessions page.
 type sessionsPageData struct {
 	web.Themed
-	User      *user.User
-	Sessions  []SessionView
-	Flash     *user.Flash
-	CSRFToken string
+	User          *user.User
+	Sessions      []SessionView
+	Flash         *user.Flash
+	CSRFToken     string
+	Impersonation web.ImpersonationInfo
 }
 
 // GetSessions renders the current user's active sessions.
@@ -94,12 +95,24 @@ func (h *Handler) GetSessions(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	var imp web.ImpersonationInfo
+	if current != nil && current.IsImpersonating() && current.ImpersonatedBy != nil {
+		imp = web.ImpersonationInfo{
+			Active:         true,
+			TargetUsername: u.Username,
+			TargetName:     u.Name,
+			ActorUsername:  current.ImpersonatedBy.Username,
+			ExpiresAt:      current.ImpersonationExpiresAt,
+		}
+	}
+
 	h.render(w, r, "sessions.html", sessionsPageData{
-		Themed:    web.NewThemed(u.Theme),
-		User:      u,
-		Sessions:  views,
-		Flash:     flashFromCode(r.URL.Query().Get("flash")),
-		CSRFToken: csrf.TokenFromContext(r.Context()),
+		Themed:        web.NewThemed(u.Theme),
+		User:          u,
+		Sessions:      views,
+		Flash:         flashFromCode(r.URL.Query().Get("flash")),
+		CSRFToken:     csrf.TokenFromContext(r.Context()),
+		Impersonation: imp,
 	})
 }
 

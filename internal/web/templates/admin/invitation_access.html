@@ -1,0 +1,105 @@
+{{define "admin-invitation-access"}}
+<!DOCTYPE html>
+<html lang="en" data-theme="{{theme .}}">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Invitation access — {{.Invitation.Email}} — Passage Admin</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/favicon.ico" sizes="32x32">
+  <link rel="stylesheet" href="/static/passage.css">
+  <link rel="stylesheet" href="/static/themes.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+{{template "admin-header" .}}
+{{template "admin-nav" .}}
+<main class="content">
+  {{template "admin-flash" .}}
+
+  <div class="page-head">
+    <div>
+      <h1 class="page-title">Invitation access <span class="text-faint">/</span> {{.Invitation.Email}}</h1>
+      <p class="page-sub">
+        What {{if .Invitation.Name}}{{.Invitation.Name}}{{else}}this person{{end}} is granted when they accept
+        (link expires {{.Invitation.ExpiresAt.Format "2006-01-02 15:04"}}).
+      </p>
+    </div>
+    <a class="btn btn-ghost btn-sm" href="/admin/users/invite">{{template "ic-chevron-left"}}Back to invitations</a>
+  </div>
+
+  <form method="POST" action="/admin/users/invitations/{{.Invitation.ID}}/access">
+    {{csrfField .CSRFToken}}
+
+    {{if .Apps}}
+    <div class="mb-4 grid gap-4">
+      {{range $row := .Apps}}
+      <div class="card p-5">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="min-w-0">
+            <span class="font-medium"><a class="link" href="/admin/apps/{{.App.ID}}">{{.App.Name}}</a></span>
+            <span class="td-mono text-faint">({{.App.Slug}})</span>
+            {{if not .App.IsActive}}<span class="badge badge-amber ml-1">inactive</span>{{end}}
+          </div>
+          <label class="checkbox shrink-0" for="inv_app_{{.App.ID}}">
+            <input type="checkbox" id="inv_app_{{.App.ID}}" name="app_id" value="{{.App.ID}}" {{if .HasAccess}}checked{{end}}>
+            Grant access
+          </label>
+        </div>
+        {{if or .Groups .Roles}}
+        <div class="mt-4 grid gap-x-6 gap-y-4 border-t border-line pt-4 sm:grid-cols-2">
+          <fieldset class="min-w-0">
+            <legend class="label mb-1.5">Groups</legend>
+            <div class="check-list">
+              {{range .Groups}}
+              <label class="checkbox">
+                <input type="checkbox" name="groups.{{$row.App.ID}}" value="{{.ID}}" {{if .Assigned}}checked{{end}}>
+                <span class="min-w-0">
+                  <span class="block truncate">{{.Name}}</span>
+                  {{if .Description}}<span class="block truncate text-xs text-faint">{{.Description}}</span>{{end}}
+                </span>
+              </label>
+              {{else}}
+              <span class="text-sm text-faint">None defined</span>
+              {{end}}
+            </div>
+          </fieldset>
+          <fieldset class="min-w-0">
+            <legend class="label mb-1.5">Roles</legend>
+            <div class="check-list">
+              {{range .Roles}}
+              <label class="checkbox">
+                <input type="checkbox" name="roles.{{$row.App.ID}}" value="{{.ID}}" {{if .Assigned}}checked{{end}}>
+                <span class="min-w-0">
+                  <span class="block truncate">{{.Name}}</span>
+                  {{if .Description}}<span class="block truncate text-xs text-faint">{{.Description}}</span>{{end}}
+                </span>
+              </label>
+              {{else}}
+              <span class="text-sm text-faint">None defined</span>
+              {{end}}
+            </div>
+          </fieldset>
+        </div>
+        {{end}}
+      </div>
+      {{end}}
+    </div>
+    {{else}}
+    <div class="empty mb-4">
+      {{template "ic-apps"}}
+      <p class="empty-title">No apps registered</p>
+      <p class="empty-sub">Register an app first to grant access to it.</p>
+    </div>
+    {{end}}
+
+    <div class="flex gap-2">
+      <button type="submit" class="btn btn-primary">Save access</button>
+      <a class="btn btn-outline" href="/admin/users/invite">Cancel</a>
+    </div>
+  </form>
+</main>
+{{template "admin-footer" .}}
+</body>
+</html>
+{{end}}

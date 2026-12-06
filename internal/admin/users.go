@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,10 +10,12 @@ import (
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/crueber/passage/internal/app"
 	"github.com/crueber/passage/internal/authlog"
 	"github.com/crueber/passage/internal/session"
 	"github.com/crueber/passage/internal/settings"
 	"github.com/crueber/passage/internal/user"
+	"github.com/crueber/passage/internal/webhook"
 )
 
 type usersData struct {
@@ -246,6 +249,7 @@ func (h *Handler) PostUpdateUser(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	wasActive := u.IsActive
 	u.Username = strings.TrimSpace(r.FormValue("username"))
 	u.Email = strings.ToLower(strings.TrimSpace(r.FormValue("email")))
 	u.Name = strings.TrimSpace(r.FormValue("name"))
@@ -277,11 +281,25 @@ func (h *Handler) PostUpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ctx := r.Context()
 	// If the user was deactivated, revoke all their active sessions immediately.
 	if !u.IsActive {
-		if err := h.sessions.RevokeAllByUser(r.Context(), u.ID); err != nil {
+		if err := h.sessions.RevokeAllByUser(ctx, u.ID); err != nil {
 			h.logger.Warn("admin: revoke sessions for deactivated user", "user_id", u.ID, "error", err)
 		}
+	}
+
+	if wasActive && !u.IsActive {
+		userApps := h.listAppsForUserBestEffort(ctx, u.ID, "deactivated")
+		if h.oauthLifecycle != nil {
+			if err := h.oauthLifecycle.RevokeAllByUser(ctx, u.ID); err != nil {
+				h.logger.Warn("admin: revoke oauth tokens for deactivated user", "user_id", u.ID, "error", err)
+			}
+		}
+		h.notifyUserLifecycle(ctx, r, webhook.EventUserDeactivated, u, userApps)
+	} else if !wasActive && u.IsActive {
+		userApps := h.listAppsForUserBestEffort(ctx, u.ID, "reactivated")
+		h.notifyUserLifecycle(ctx, r, webhook.EventUserReactivated, u, userApps)
 	}
 
 	h.logAudit(r, AuditActionUserUpdate, "user", u.ID, u.Username)
@@ -299,10 +317,16 @@ func (h *Handler) PostDeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Fetch the user before deletion to capture the username for the audit log.
-	target, fetchErr := h.userStore.GetByID(r.Context(), id)
+	ctx := r.Context()
+	// Fetch the user and their apps before deletion because cascade rules
+	// remove user_app_access rows on delete.
+	target, fetchErr := h.userStore.GetByID(ctx, id)
+	var userApps []*app.App
+	if fetchErr == nil && target != nil {
+		userApps = h.listAppsForUserBestEffort(ctx, id, "deleted")
+	}
 
-	if err := h.userStore.Delete(r.Context(), id); err != nil && !errors.Is(err, user.ErrNotFound) {
+	if err := h.userStore.Delete(ctx, id); err != nil && !errors.Is(err, user.ErrNotFound) {
 		h.logger.Error("admin: delete user", "id", id, "error", err)
 		flash := "error"
 		if strings.Contains(strings.ToUpper(err.Error()), "FOREIGN KEY") {
@@ -310,6 +334,13 @@ func (h *Handler) PostDeleteUser(w http.ResponseWriter, r *http.Request) {
 		}
 		http.Redirect(w, r, "/admin/users?flash="+flash, http.StatusFound)
 		return
+	}
+
+	if fetchErr == nil && target != nil {
+		if h.oauthLifecycle != nil {
+			h.oauthLifecycle.NotifyBackchannelLogoutUser(ctx, id, userApps)
+		}
+		h.notifyUserLifecycle(ctx, r, webhook.EventUserDeleted, target, userApps)
 	}
 
 	username := id
@@ -431,9 +462,10 @@ func (h *Handler) PostResetMFA(w http.ResponseWriter, r *http.Request) {
 // PostRevokeAllUserSessions revokes all active sessions for a user.
 // This is a non-destructive operation — the user account is not modified.
 func (h *Handler) PostRevokeAllUserSessions(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	id := chi.URLParam(r, "id")
 
-	if err := h.sessions.RevokeAllByUser(r.Context(), id); err != nil {
+	if err := h.sessions.RevokeAllByUser(ctx, id); err != nil {
 		h.logger.Error("admin: revoke all sessions for user", "user_id", id, "error", err)
 		http.Redirect(w, r, fmt.Sprintf("/admin/users/%s?flash=error", id), http.StatusFound)
 		return
@@ -441,9 +473,67 @@ func (h *Handler) PostRevokeAllUserSessions(w http.ResponseWriter, r *http.Reque
 
 	// Best-effort fetch for audit target_name.
 	username := id
-	if u, err := h.userStore.GetByID(r.Context(), id); err == nil {
+	if u, err := h.userStore.GetByID(ctx, id); err == nil {
 		username = u.Username
 	}
 	h.logAudit(r, AuditActionSessionRevokeAll, "user", id, username)
 	http.Redirect(w, r, fmt.Sprintf("/admin/users/%s?flash=sessions-revoked", id), http.StatusFound)
+}
+
+// PostImpersonateUser starts an impersonation session on the current admin's
+// browser session so the admin can view Passage as the target user.
+func (h *Handler) PostImpersonateUser(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id := chi.URLParam(r, "id")
+
+	sess, sessOK := session.SessionFromContext(ctx)
+	actor, actorOK := session.UserFromContext(ctx)
+	if !sessOK || sess == nil || !actorOK || actor == nil {
+		http.Redirect(w, r, "/admin/users?flash=error", http.StatusSeeOther)
+		return
+	}
+
+	target, _, err := h.sessions.StartImpersonation(ctx, sess.ID, actor, id, 0)
+	if err != nil {
+		switch {
+		case errors.Is(err, session.ErrImpersonateSelf):
+			http.Redirect(w, r, "/admin/users?flash=impersonate-self", http.StatusSeeOther)
+		case errors.Is(err, session.ErrImpersonateAdmin):
+			http.Redirect(w, r, "/admin/users?flash=impersonate-admin", http.StatusSeeOther)
+		case errors.Is(err, session.ErrImpersonateInactive):
+			http.Redirect(w, r, "/admin/users?flash=impersonate-inactive", http.StatusSeeOther)
+		case errors.Is(err, user.ErrNotFound):
+			http.Redirect(w, r, "/admin/users", http.StatusSeeOther)
+		default:
+			h.logger.Error("admin: start impersonation", "target_id", id, "actor_id", actor.ID, "error", err)
+			http.Redirect(w, r, "/admin/users?flash=error", http.StatusSeeOther)
+		}
+		return
+	}
+
+	h.logAudit(r, AuditActionUserImpersonateStart, "user", target.ID, target.Username)
+	if h.authRecorder != nil {
+		h.authRecorder.Record(ctx, authlog.Event{
+			Event:     authlog.EventImpersonateStart,
+			Outcome:   authlog.OutcomeSuccess,
+			UserID:    target.ID,
+			Username:  target.Username,
+			IP:        authlog.ClientIP(r),
+			UserAgent: r.UserAgent(),
+			Detail:    "actor=" + actor.Username,
+		})
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (h *Handler) listAppsForUserBestEffort(ctx context.Context, userID, reason string) []*app.App {
+	if h.apps == nil {
+		return nil
+	}
+	apps, err := h.apps.ListAppsForUser(ctx, userID)
+	if err != nil {
+		h.logger.Warn("admin: list apps for "+reason+" user", "user_id", userID, "error", err)
+		return nil
+	}
+	return apps
 }

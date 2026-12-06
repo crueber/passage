@@ -19,9 +19,10 @@ import (
 // mfaSetupData is the template data for the enrollment page.
 type mfaSetupData struct {
 	web.Themed
-	User      *User
-	Flash     *Flash
-	CSRFToken string
+	User          *User
+	Flash         *Flash
+	CSRFToken     string
+	Impersonation web.ImpersonationInfo
 	// Display is the base32 secret grouped in fours for manual entry; URI is
 	// the same value as an otpauth:// link. The raw ungrouped secret is not
 	// rendered: neither form needs it.
@@ -33,11 +34,12 @@ type mfaSetupData struct {
 // mfaCodesData is the one-time recovery-code page.
 type mfaCodesData struct {
 	web.Themed
-	User        *User
-	Flash       *Flash
-	CSRFToken   string
-	Codes       []string
-	Regenerated bool
+	User          *User
+	Flash         *Flash
+	CSRFToken     string
+	Impersonation web.ImpersonationInfo
+	Codes         []string
+	Regenerated   bool
 }
 
 // MFARoutes registers the enrollment and management endpoints. The router must
@@ -196,23 +198,25 @@ func (h *Handler) PostMFASetup(w http.ResponseWriter, r *http.Request) {
 		Detail:   "totp",
 	})
 	h.render(w, r, "mfa_recovery_codes.html", mfaCodesData{
-		Themed:    web.NewThemed(u.Theme),
-		User:      u,
-		CSRFToken: csrf.TokenFromContext(r.Context()),
-		Codes:     codes,
+		Themed:        web.NewThemed(u.Theme),
+		User:          u,
+		CSRFToken:     csrf.TokenFromContext(r.Context()),
+		Impersonation: h.impersonation(r),
+		Codes:         codes,
 	})
 }
 
 // renderMFASetup renders the enrollment page for a pending secret.
 func (h *Handler) renderMFASetup(w http.ResponseWriter, r *http.Request, u *User, enr mfa.Enrollment, required bool, flash *Flash) {
 	h.render(w, r, "mfa_setup.html", mfaSetupData{
-		Themed:    web.NewThemed(u.Theme),
-		User:      u,
-		Flash:     flash,
-		CSRFToken: csrf.TokenFromContext(r.Context()),
-		Display:   enr.Display,
-		URI:       enr.URI,
-		Required:  required,
+		Themed:        web.NewThemed(u.Theme),
+		User:          u,
+		Flash:         flash,
+		CSRFToken:     csrf.TokenFromContext(r.Context()),
+		Impersonation: h.impersonation(r),
+		Display:       enr.Display,
+		URI:           enr.URI,
+		Required:      required,
 	})
 }
 
@@ -303,11 +307,12 @@ func (h *Handler) PostMFARecoveryCodes(w http.ResponseWriter, r *http.Request) {
 		Username: u.Username,
 	})
 	h.render(w, r, "mfa_recovery_codes.html", mfaCodesData{
-		Themed:      web.NewThemed(u.Theme),
-		User:        u,
-		CSRFToken:   csrf.TokenFromContext(r.Context()),
-		Codes:       codes,
-		Regenerated: true,
+		Themed:        web.NewThemed(u.Theme),
+		User:          u,
+		CSRFToken:     csrf.TokenFromContext(r.Context()),
+		Impersonation: h.impersonation(r),
+		Codes:         codes,
+		Regenerated:   true,
 	})
 }
 

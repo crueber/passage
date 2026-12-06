@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"io/fs"
 	"log/slog"
@@ -72,7 +73,10 @@ func buildRouter(d routerDeps) chi.Router {
 	r.Use(web.SecurityHeaders())
 
 	// Static assets with strong ETag + Cache-Control revalidation.
-	r.Handle("/static/*", http.StripPrefix("/static/", web.StaticHandler(d.staticFS)))
+	staticHandler := web.StaticHandler(d.staticFS)
+	r.Handle("/static/*", http.StripPrefix("/static/", staticHandler))
+	r.Handle("/favicon.svg", staticHandler)
+	r.Handle("/favicon.ico", staticHandler)
 
 	// Health check endpoint.
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -169,32 +173,74 @@ func buildRouter(d routerDeps) chi.Router {
 	// Protected user routes (session + session-bound CSRF).
 	r.Group(func(r chi.Router) {
 		r.Use(session.RequireSession(d.sessionSvc, d.cfg))
-		r.Use(csrfpkg.ProtectAuthenticated(d.cfg.Session.EffectiveCookieName()))
+		r.Use(csrfpkg.ProtectAuthenticatedWithScope(d.cfg.Session.EffectiveCookieName(), impersonationCSRFScope))
+
+		// Stop impersonation sits outside RequireMFA and /admin so an admin
+		// viewing an un-enrolled user can always return to their own session.
+		r.Post("/impersonate/stop", d.adminHandler.PostStopImpersonation)
 
 		// Reachable even while global "require MFA" policy is on so users can enrol.
-		d.userHandler.MFARoutes(r, d.loginLimiter)
-		d.passkeyHandler.ProfileRoutes(r)
+		r.Group(func(r chi.Router) {
+			r.Use(session.ForbidImpersonation)
+			d.userHandler.MFARoutes(r, d.loginLimiter)
+		})
+		r.Group(func(r chi.Router) {
+			r.Use(forbidImpersonationExceptGET("/passkeys"))
+			d.passkeyHandler.ProfileRoutes(r)
+		})
 		r.Get("/profile", d.userHandler.GetProfile)
-		r.Post("/profile", d.userHandler.PostUpdateProfile)
-		r.With(ratelimit.Middleware(d.loginLimiter)).Post("/password", d.userHandler.PostChangePassword)
+		r.With(session.ForbidImpersonation).Post("/profile", d.userHandler.PostUpdateProfile)
+		r.With(session.ForbidImpersonation, ratelimit.Middleware(d.loginLimiter)).Post("/password", d.userHandler.PostChangePassword)
 
 		// Behind the MFA policy gate.
 		r.Group(func(r chi.Router) {
 			r.Use(d.userHandler.RequireMFA)
 			r.Get("/", d.userHandler.GetDashboard)
-			r.Post("/apps/{id}/favorite", d.userHandler.PostToggleFavorite)
-			r.With(ratelimit.Middleware(d.magicLinkLimiter)).Post("/verify-email/resend", d.userHandler.PostVerifyEmailResend)
-			d.userSessionsHandler.Routes(r)
+			r.With(session.ForbidImpersonation).Post("/apps/{id}/favorite", d.userHandler.PostToggleFavorite)
+			r.With(session.ForbidImpersonation, ratelimit.Middleware(d.magicLinkLimiter)).Post("/verify-email/resend", d.userHandler.PostVerifyEmailResend)
+			r.Group(func(r chi.Router) {
+				r.Use(forbidImpersonationExceptGET("/sessions"))
+				d.userSessionsHandler.Routes(r)
+			})
 		})
 	})
 
 	// Admin routes — protected by RequireAdmin, session-bound CSRF, and MFA policy.
 	r.Route("/admin", func(r chi.Router) {
 		r.Use(admin.RequireAdmin(d.sessionSvc, d.cfg))
-		r.Use(csrfpkg.ProtectAuthenticated(d.cfg.Session.EffectiveCookieName()))
+		r.Use(csrfpkg.ProtectAuthenticatedWithScope(d.cfg.Session.EffectiveCookieName(), impersonationCSRFScope))
 		r.Use(d.userHandler.RequireMFA)
 		d.adminHandler.Routes(r)
 	})
 
 	return r
+}
+
+// impersonationCSRFScope returns a CSRF key scope suffix during active
+// impersonation so CSRF tokens from the admin session cannot be replayed
+// across impersonation boundaries.
+func impersonationCSRFScope(ctx context.Context) string {
+	if sess, ok := session.SessionFromContext(ctx); ok && sess.IsImpersonating() {
+		return "imp:" + *sess.ImpersonatingUserID
+	}
+	return ""
+}
+
+// forbidImpersonationExceptGET applies session.ForbidImpersonation to every
+// route in a group except GET requests matching one of allowedPaths.
+func forbidImpersonationExceptGET(allowedPaths ...string) func(http.Handler) http.Handler {
+	allowed := make(map[string]bool, len(allowedPaths))
+	for _, p := range allowedPaths {
+		allowed[p] = true
+	}
+	return func(next http.Handler) http.Handler {
+		guarded := session.ForbidImpersonation(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && allowed[r.URL.Path] {
+				next.ServeHTTP(w, r)
+				return
+			}
+			guarded.ServeHTTP(w, r)
+		})
+	}
 }

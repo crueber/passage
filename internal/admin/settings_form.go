@@ -146,6 +146,9 @@ func (h *Handler) settingsSections(ctx context.Context, override map[string]stri
 				{Kind: kindNumber, Key: settings.BcryptCost, Label: "Password hashing cost",
 					Help: "bcrypt rounds. Higher is slower to verify and to brute-force; 12 is a good default.",
 					Min:  10, Max: 14, Value: value(settings.BcryptCost)},
+				{Kind: kindNumber, Key: settings.OAuthAccessTokenTTLMinutes, Label: "OAuth access token lifetime (minutes)",
+					Help: "How long newly issued OAuth JWT access tokens stay valid. Impersonated tokens are still capped at 15 minutes.",
+					Min:  1, Max: 1440, Value: value(settings.OAuthAccessTokenTTLMinutes)},
 			},
 		},
 		{

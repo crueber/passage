@@ -2,6 +2,7 @@ package web_test
 
 import (
 	"bytes"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -210,5 +211,61 @@ func TestRequestLogger_RedactsUnmatchedPath(t *testing.T) {
 	}
 	if !strings.Contains(logged, `"route":"<unmatched>"`) {
 		t.Errorf("expected <unmatched> route placeholder in log: %s", logged)
+	}
+}
+
+func TestStaticHandler_Favicons(t *testing.T) {
+	t.Parallel()
+
+	staticFS, err := fs.Sub(web.StaticFS, "static")
+	if err != nil {
+		t.Fatalf("fs.Sub: %v", err)
+	}
+	h := web.StaticHandler(staticFS)
+
+	tests := []struct {
+		path          string
+		wantTypes     []string
+		wantBodyStart string
+	}{
+		{"/favicon.svg", []string{"image/svg+xml"}, "<svg "},
+		{"/favicon.ico", []string{"image/x-icon", "image/vnd.microsoft.icon"}, "\x00\x00\x01\x00"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.path, func(t *testing.T) {
+			t.Parallel()
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s = %d, want 200", tc.path, rec.Code)
+			}
+			ct := rec.Header().Get("Content-Type")
+			matched := false
+			for _, want := range tc.wantTypes {
+				if strings.HasPrefix(ct, want) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				t.Errorf("GET %s Content-Type = %q, want one of %v", tc.path, ct, tc.wantTypes)
+			}
+			if !strings.HasPrefix(rec.Body.String(), tc.wantBodyStart) {
+				t.Errorf("GET %s unexpected body prefix", tc.path)
+			}
+			etag := rec.Header().Get("ETag")
+			if etag == "" {
+				t.Errorf("GET %s missing ETag header", tc.path)
+			}
+
+			rec304 := httptest.NewRecorder()
+			req304 := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			req304.Header.Set("If-None-Match", etag)
+			h.ServeHTTP(rec304, req304)
+			if rec304.Code != http.StatusNotModified {
+				t.Errorf("GET %s with If-None-Match = %d, want 304", tc.path, rec304.Code)
+			}
+		})
 	}
 }

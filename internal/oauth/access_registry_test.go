@@ -68,7 +68,7 @@ func TestService_ScopeRegistry(t *testing.T) {
 			testUser := &user.User{Username: "scope-user", Email: "scope@example.com", Name: "Scope User"}
 			sc := newTestServiceWithDB(t, testutil.NewTestDB(t), testApp, testUser)
 
-			code, err := sc.svc.Authorize(ctx, clientID, redirectURI, tc.request, "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1")
+			code, err := sc.svc.Authorize(ctx, clientID, redirectURI, tc.request, "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1", "", "")
 			if tc.wantErr != nil {
 				if !errors.Is(err, tc.wantErr) {
 					t.Fatalf("Authorize error = %v, want %v", err, tc.wantErr)
@@ -175,7 +175,7 @@ func TestService_ResourceIndicator(t *testing.T) {
 			testUser := &user.User{Username: "resource-user", Email: "resource@example.com", Name: "Resource User"}
 			sc := newTestServiceWithDB(t, testutil.NewTestDB(t), testApp, testUser)
 
-			code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", tc.authorize, "", "", "", "", time.Now(), testUser.ID, "127.0.0.1")
+			code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", tc.authorize, "", "", "", "", time.Now(), testUser.ID, "127.0.0.1", "", "")
 			if tc.wantErr != nil {
 				if !errors.Is(err, tc.wantErr) {
 					t.Fatalf("Authorize error = %v, want %v", err, tc.wantErr)
@@ -217,7 +217,7 @@ func TestService_ExchangeCode_ResourceMismatch(t *testing.T) {
 	testUser := &user.User{Username: "mismatch-user", Email: "mismatch@example.com", Name: "Mismatch User"}
 	sc := newTestServiceWithDB(t, testutil.NewTestDB(t), testApp, testUser)
 
-	code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", resource, "", "", "", "", time.Now(), testUser.ID, "127.0.0.1")
+	code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", resource, "", "", "", "", time.Now(), testUser.ID, "127.0.0.1", "", "")
 	if err != nil {
 		t.Fatalf("Authorize: %v", err)
 	}
@@ -264,7 +264,7 @@ func TestService_RefreshToken_ScopeAndResource(t *testing.T) {
 			testUser := &user.User{Username: "refresh-user", Email: "refresh@example.com", Name: "Refresh User"}
 			sc := newTestServiceWithDB(t, testutil.NewTestDB(t), testApp, testUser)
 
-			code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid profile", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1")
+			code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid profile", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1", "", "")
 			if err != nil {
 				t.Fatalf("Authorize: %v", err)
 			}
@@ -351,7 +351,7 @@ func TestService_JWTIntrospectionAndRevocation(t *testing.T) {
 	testUser := &user.User{Username: "jwt-revoke-user", Email: "jwt-revoke@example.com", Name: "JWT Revoke User"}
 	sc := newTestServiceWithDB(t, testutil.NewTestDB(t), testApp, testUser)
 
-	code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid profile", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1")
+	code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid profile", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1", "", "")
 	if err != nil {
 		t.Fatalf("Authorize: %v", err)
 	}
@@ -575,7 +575,7 @@ func TestService_ClientForIDTokenHint_RejectsAccessToken(t *testing.T) {
 	testUser := &user.User{Username: "hint-user", Email: "hint@example.com", Name: "Hint User"}
 	sc := newTestServiceWithDB(t, testutil.NewTestDB(t), testApp, testUser)
 
-	code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1")
+	code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1", "", "")
 	if err != nil {
 		t.Fatalf("Authorize: %v", err)
 	}

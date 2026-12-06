@@ -66,7 +66,7 @@ func (s *Service) ClientForIDTokenHint(ctx context.Context, idTokenHint string) 
 // The app-scoped "roles" and "groups" claims are always present as arrays:
 // groups are the user's effective memberships (direct plus role-inherited)
 // resolved at issuance time, scoped to the app the token is issued for.
-func (s *Service) buildIDToken(ctx context.Context, u *user.User, appID, clientID string, authTime time.Time, nonce string) (string, error) {
+func (s *Service) buildIDToken(ctx context.Context, u *user.User, appID, clientID string, authTime time.Time, nonce, sessionID, impersonatedBy string) (string, error) {
 	now := time.Now().UTC()
 	claims := jwtlib.MapClaims{
 		"iss":                s.baseURL,
@@ -91,6 +91,12 @@ func (s *Service) buildIDToken(ctx context.Context, u *user.User, appID, clientI
 	}
 	if nonce != "" {
 		claims["nonce"] = nonce
+	}
+	if sessionID != "" {
+		claims["sid"] = sessionID
+	}
+	if impersonatedBy != "" {
+		claims["act"] = map[string]string{"sub": impersonatedBy}
 	}
 
 	// App-scoped role and group claims. Groups are effective (direct plus

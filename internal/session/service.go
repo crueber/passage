@@ -50,15 +50,29 @@ type SessionCounter interface {
 	SessionRevoked()
 }
 
+// DefaultImpersonationDuration is used when StartImpersonation is called with
+// a non-positive duration.
+const DefaultImpersonationDuration = 30 * time.Minute
+
+// Sentinel errors for impersonation operations.
+var (
+	ErrImpersonateSelf     = errors.New("session: cannot impersonate self")
+	ErrImpersonateAdmin    = errors.New("session: cannot impersonate an admin user")
+	ErrImpersonateInactive = errors.New("session: cannot impersonate an inactive user")
+	ErrNotAdmin            = errors.New("session: actor must be an active admin")
+)
+
 // Service implements business logic for session management.
 type Service struct {
-	store    Store
-	users    userGetter
-	settings settingsReader    // may be nil; used to read session_duration_hours from DB
-	apps     appDurationReader // may be nil; used for per-app duration overrides
-	cfg      *config.Config
-	logger   *slog.Logger
-	counter  SessionCounter // may be nil; optional metrics hook
+	store       Store
+	users       userGetter
+	settings    settingsReader    // may be nil; used to read session_duration_hours from DB
+	apps        appDurationReader // may be nil; used for per-app duration overrides
+	cfg         *config.Config
+	logger      *slog.Logger
+	counter     SessionCounter // may be nil; optional metrics hook
+	onRevoke    func(ctx context.Context, sessionPublicID, userID string)
+	onRevokeAll func(ctx context.Context, userID string)
 }
 
 // NewService creates a new Service with the given dependencies.
@@ -79,6 +93,13 @@ func NewService(store Store, users userGetter, settings settingsReader, apps app
 // called before the server starts serving requests.
 func (s *Service) SetSessionCounter(counter SessionCounter) {
 	s.counter = counter
+}
+
+// SetRevokeHooks installs optional callbacks invoked after session revocations.
+// Must be called before the server starts serving requests.
+func (s *Service) SetRevokeHooks(onRevoke func(ctx context.Context, sessionPublicID, userID string), onRevokeAll func(ctx context.Context, userID string)) {
+	s.onRevoke = onRevoke
+	s.onRevokeAll = onRevokeAll
 }
 
 // countCreated reports a created session to the metrics counter, if any.
@@ -272,18 +293,98 @@ func (s *Service) ValidateSession(ctx context.Context, token string) (*Session, 
 		return nil, nil, ErrSessionExpired
 	}
 
-	u, err := s.users.GetByID(ctx, sess.UserID)
+	actor, err := s.users.GetByID(ctx, sess.UserID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("validate session get user: %w", err)
 	}
 
-	if !u.IsActive {
+	if !actor.IsActive {
 		return nil, nil, user.ErrUserInactive
+	}
+
+	if sess.IsImpersonating() {
+		if actor.IsAdmin && !sess.ImpersonationExpiresAt.IsZero() && now.Before(sess.ImpersonationExpiresAt) {
+			target, err := s.users.GetByID(ctx, *sess.ImpersonatingUserID)
+			if err == nil && target.IsActive && !target.IsAdmin {
+				sess.ImpersonatedBy = actor
+				s.touchLastUsed(ctx, sess, now)
+				return sess, target, nil
+			}
+		}
+
+		if clearErr := s.store.ClearImpersonation(ctx, sess.ID); clearErr != nil && s.logger != nil {
+			s.logger.Warn("session: clear invalid impersonation", "user_id", sess.UserID, "error", clearErr)
+		}
+		sess.ImpersonatingUserID = nil
+		sess.ImpersonationExpiresAt = time.Time{}
+		sess.ImpersonatedBy = nil
+	} else if !sess.ImpersonationExpiresAt.IsZero() {
+		// Clean up orphaned impersonation_expires_at if ON DELETE SET NULL
+		// cleared impersonating_user_id when the target user was deleted.
+		if clearErr := s.store.ClearImpersonation(ctx, sess.ID); clearErr != nil && s.logger != nil {
+			s.logger.Warn("session: clear orphaned impersonation expiry", "user_id", sess.UserID, "error", clearErr)
+		}
+		sess.ImpersonationExpiresAt = time.Time{}
 	}
 
 	s.touchLastUsed(ctx, sess, now)
 
-	return sess, u, nil
+	return sess, actor, nil
+}
+
+// StartImpersonation begins impersonating targetID on the given active admin
+// session. The impersonation expiry is clamped to the session's ExpiresAt.
+func (s *Service) StartImpersonation(ctx context.Context, sessionID string, actor *user.User, targetID string, duration time.Duration) (*user.User, time.Time, error) {
+	if actor == nil || !actor.IsActive || !actor.IsAdmin {
+		return nil, time.Time{}, ErrNotAdmin
+	}
+	if actor.ID == targetID {
+		return nil, time.Time{}, ErrImpersonateSelf
+	}
+
+	sess, err := s.store.GetByID(ctx, sessionID)
+	if err != nil {
+		return nil, time.Time{}, fmt.Errorf("start impersonation get session: %w", err)
+	}
+	if sess.UserID != actor.ID {
+		return nil, time.Time{}, ErrNotAdmin
+	}
+	now := time.Now().UTC()
+	if !now.Before(sess.ExpiresAt) {
+		return nil, time.Time{}, ErrSessionExpired
+	}
+
+	target, err := s.users.GetByID(ctx, targetID)
+	if err != nil {
+		return nil, time.Time{}, fmt.Errorf("start impersonation get target: %w", err)
+	}
+	if !target.IsActive {
+		return nil, time.Time{}, ErrImpersonateInactive
+	}
+	if target.IsAdmin {
+		return nil, time.Time{}, ErrImpersonateAdmin
+	}
+
+	if duration <= 0 {
+		duration = DefaultImpersonationDuration
+	}
+	expiresAt := now.Add(duration)
+	if expiresAt.After(sess.ExpiresAt) {
+		expiresAt = sess.ExpiresAt
+	}
+
+	if err := s.store.SetImpersonation(ctx, sessionID, target.ID, expiresAt); err != nil {
+		return nil, time.Time{}, fmt.Errorf("start impersonation: %w", err)
+	}
+	return target, expiresAt, nil
+}
+
+// StopImpersonation clears any active impersonation on the given session.
+func (s *Service) StopImpersonation(ctx context.Context, sessionID string) error {
+	if err := s.store.ClearImpersonation(ctx, sessionID); err != nil {
+		return fmt.Errorf("stop impersonation: %w", err)
+	}
+	return nil
 }
 
 // touchLastUsed refreshes the session's last_used_at, throttled to one write
@@ -303,10 +404,18 @@ func (s *Service) touchLastUsed(ctx context.Context, sess *Session, now time.Tim
 
 // RevokeSession deletes a session by token.
 func (s *Service) RevokeSession(ctx context.Context, token string) error {
+	var sess *Session
+	var lookupErr error
+	if s.onRevoke != nil {
+		sess, lookupErr = s.store.GetByID(ctx, token)
+	}
 	if err := s.store.Delete(ctx, token); err != nil {
 		return fmt.Errorf("revoke session: %w", err)
 	}
 	s.countRevoked()
+	if s.onRevoke != nil && lookupErr == nil && sess != nil && !sess.IsImpersonating() {
+		s.onRevoke(ctx, sess.PublicID, sess.UserID)
+	}
 	return nil
 }
 
@@ -314,10 +423,18 @@ func (s *Service) RevokeSession(ctx context.Context, token string) error {
 // identifier. Used by the admin revoke endpoint so the bearer token never
 // appears in URLs or access logs.
 func (s *Service) RevokeSessionByPublicID(ctx context.Context, publicID string) error {
+	var sess *Session
+	var lookupErr error
+	if s.onRevoke != nil {
+		sess, lookupErr = s.store.GetByPublicID(ctx, publicID)
+	}
 	if err := s.store.DeleteByPublicID(ctx, publicID); err != nil {
 		return fmt.Errorf("revoke session by public id: %w", err)
 	}
 	s.countRevoked()
+	if s.onRevoke != nil && lookupErr == nil && sess != nil && !sess.IsImpersonating() {
+		s.onRevoke(ctx, sess.PublicID, sess.UserID)
+	}
 	return nil
 }
 
@@ -327,6 +444,9 @@ func (s *Service) RevokeAllByUser(ctx context.Context, userID string) error {
 		return fmt.Errorf("revoke all sessions by user: %w", err)
 	}
 	s.countRevoked()
+	if s.onRevokeAll != nil {
+		s.onRevokeAll(ctx, userID)
+	}
 	return nil
 }
 

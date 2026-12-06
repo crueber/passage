@@ -144,17 +144,21 @@ func (h *Handler) PostGrantAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.apps.GrantAccess(r.Context(), userID, appID); err != nil {
+	ctx := r.Context()
+	if err := h.apps.GrantAccess(ctx, userID, appID); err != nil {
 		h.logger.Error("admin: grant access", "user_id", userID, "app_id", appID, "error", err)
 		http.Redirect(w, r, fmt.Sprintf("/admin/apps/%s/access?flash=error", appID), http.StatusFound)
 		return
 	}
 
-	// Best-effort fetch for audit target_name.
+	// Best-effort fetch for audit target_name and lifecycle notifications.
+	var grantedApp *app.App
 	appName := appID
-	if a, err := h.apps.GetByID(r.Context(), appID); err == nil {
+	if a, err := h.apps.GetByID(ctx, appID); err == nil {
+		grantedApp = a
 		appName = a.Name
 	}
+	h.notifyAccessGranted(ctx, r, userID, appID, nil, grantedApp)
 	h.logAudit(r, AuditActionAppGrantAccess, "app", appID, appName)
 	// No success flash: the user's move between the tables is the feedback.
 	http.Redirect(w, r, appAccessURL(appID, paginationQuery(r)), http.StatusFound)
@@ -169,7 +173,8 @@ func (h *Handler) PostRevokeAccess(w http.ResponseWriter, r *http.Request) {
 	q := paginationQuery(r)
 	redirectURL := appAccessURL(appID, q)
 
-	if err := h.apps.RevokeAccess(r.Context(), userID, appID); err != nil {
+	ctx := r.Context()
+	if err := h.apps.RevokeAccess(ctx, userID, appID); err != nil {
 		h.logger.Error("admin: revoke access", "user_id", userID, "app_id", appID, "error", err)
 		errQ := cloneQuery(q)
 		errQ.Set("flash", "error")
@@ -182,11 +187,14 @@ func (h *Handler) PostRevokeAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Best-effort fetch for audit target_name.
+	// Best-effort fetch for audit target_name and lifecycle notifications.
+	var revokedApp *app.App
 	appName := appID
-	if a, err := h.apps.GetByID(r.Context(), appID); err == nil {
+	if a, err := h.apps.GetByID(ctx, appID); err == nil {
+		revokedApp = a
 		appName = a.Name
 	}
+	h.notifyAccessRevoked(ctx, r, userID, appID, nil, revokedApp)
 	h.logAudit(r, AuditActionAppRevokeAccess, "app", appID, appName)
 	// No-JS fallback: full redirect re-renders both sections.
 	if r.Header.Get("HX-Request") != "true" {

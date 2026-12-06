@@ -15,10 +15,11 @@ import (
 
 type passkeysData struct {
 	web.Themed
-	User        *user.User
-	Credentials []*Credential
-	Flash       *user.Flash
-	CSRFToken   string
+	User          *user.User
+	Credentials   []*Credential
+	Flash         *user.Flash
+	CSRFToken     string
+	Impersonation web.ImpersonationInfo
 
 	// ActiveTab is "passkeys" (default), "mfa", or "password". The parts of
 	// this page are separate tasks, so each gets its own tab rather than one
@@ -118,6 +119,7 @@ func (h *Handler) GetPasskeys(w http.ResponseWriter, r *http.Request) {
 		Credentials:       creds,
 		Flash:             flash,
 		CSRFToken:         csrf.TokenFromContext(r.Context()),
+		Impersonation:     h.impersonation(r),
 		ActiveTab:         activeTab,
 		PasswordEnabled:   passwordEnabled,
 		HasPassword:       u.PasswordHash != "",

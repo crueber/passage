@@ -26,14 +26,15 @@ const (
 	SessionDurationHours      = "session_duration_hours"
 	SessionIdleTimeoutMinutes = "session_idle_timeout_minutes"
 
-	PasswordEnabled     = "auth_password_enabled"
-	PasskeyEnabled      = "auth_passkey_enabled"
-	MagicLinkEnabled    = "auth_magic_link_enabled"
-	MagicLinkTTLMinutes = "magic_link_ttl_minutes"
-	RequireMFA          = "auth_require_mfa"
-	MaxLoginFailures    = "auth_max_login_failures"
-	LockoutMinutes      = "auth_lockout_minutes"
-	BcryptCost          = "auth_bcrypt_cost"
+	PasswordEnabled            = "auth_password_enabled"
+	PasskeyEnabled             = "auth_passkey_enabled"
+	MagicLinkEnabled           = "auth_magic_link_enabled"
+	MagicLinkTTLMinutes        = "magic_link_ttl_minutes"
+	OAuthAccessTokenTTLMinutes = "oauth_access_token_ttl_minutes"
+	RequireMFA                 = "auth_require_mfa"
+	MaxLoginFailures           = "auth_max_login_failures"
+	LockoutMinutes             = "auth_lockout_minutes"
+	BcryptCost                 = "auth_bcrypt_cost"
 
 	Tagline      = "login_tagline"
 	HeaderPhrase = "login_header_phrase"
@@ -82,14 +83,15 @@ var Defaults = map[string]string{
 	SessionDurationHours:      "24",
 	SessionIdleTimeoutMinutes: "0",
 
-	PasswordEnabled:     "true",
-	PasskeyEnabled:      "true",
-	MagicLinkEnabled:    "false",
-	MagicLinkTTLMinutes: "15",
-	RequireMFA:          "false",
-	MaxLoginFailures:    "5",
-	LockoutMinutes:      "15",
-	BcryptCost:          "12",
+	PasswordEnabled:            "true",
+	PasskeyEnabled:             "true",
+	MagicLinkEnabled:           "false",
+	MagicLinkTTLMinutes:        "15",
+	OAuthAccessTokenTTLMinutes: "60",
+	RequireMFA:                 "false",
+	MaxLoginFailures:           "5",
+	LockoutMinutes:             "15",
+	BcryptCost:                 "12",
 
 	Tagline:      DefaultTagline,
 	HeaderPhrase: "",

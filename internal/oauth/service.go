@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -12,12 +14,14 @@ import (
 
 	"github.com/crueber/passage/internal/app"
 	"github.com/crueber/passage/internal/policy"
+	"github.com/crueber/passage/internal/settings"
 	"github.com/crueber/passage/internal/user"
 )
 
 // appClient is the minimal interface needed from the app package.
 // Defined here at the consumer boundary, per Go convention.
 type appClient interface {
+	GetByID(ctx context.Context, id string) (*app.App, error)
 	GetByClientID(ctx context.Context, clientID string) (*app.App, error)
 	HasAccess(ctx context.Context, userID, appID string) (bool, error)
 	// TokenAssignments resolves a user's app-scoped role names and effective
@@ -35,21 +39,31 @@ type userReader interface {
 	GetByID(ctx context.Context, id string) (*user.User, error)
 }
 
+// settingsReader reads live configuration settings from the database.
+type settingsReader interface {
+	Get(ctx context.Context, key string) (string, error)
+}
+
 // Token TTL constants for the OAuth2/OIDC flows.
 const (
-	authCodeTTL     = 10 * time.Minute
-	accessTokenTTL  = 1 * time.Hour
-	refreshTokenTTL = 30 * 24 * time.Hour
-	idTokenTTL      = 1 * time.Hour
+	authCodeTTL                   = 10 * time.Minute
+	accessTokenTTL                = 1 * time.Hour
+	impersonatedAccessTokenMaxTTL = 15 * time.Minute
+	refreshTokenTTL               = 30 * 24 * time.Hour
+	idTokenTTL                    = 1 * time.Hour
 )
 
 // Service implements the OAuth2/OIDC business logic.
 type Service struct {
-	store   Store
-	apps    appClient
-	users   userReader
-	baseURL string
-	logger  *slog.Logger
+	store      Store
+	apps       appClient
+	users      userReader
+	settings   settingsReader
+	authEvents authEventRecorder
+	baseURL    string
+	logger     *slog.Logger
+	bclClient  *http.Client
+	bclWG      sync.WaitGroup
 
 	// keys holds an immutable keyring snapshot. keysMu serialises signing-key
 	// mutations and reloads so concurrent admin actions cannot install a stale
@@ -69,6 +83,12 @@ func NewService(ctx context.Context, store Store, apps appClient, users userRead
 		users:   users,
 		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		logger:  logger,
+		bclClient: &http.Client{
+			Timeout: 5 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 	}
 	if err := store.EnsureSigningKeys(ctx); err != nil {
 		return nil, fmt.Errorf("oauth service: ensure signing keys: %w", err)
@@ -77,6 +97,75 @@ func NewService(ctx context.Context, store Store, apps appClient, users userRead
 		return nil, err
 	}
 	return s, nil
+}
+
+// SetSettings wires the live settings store for per-request TTL lookups.
+func (s *Service) SetSettings(sr settingsReader) {
+	s.settings = sr
+}
+
+// SetAuthRecorder wires the authentication event recorder for back-channel
+// logout outcomes.
+func (s *Service) SetAuthRecorder(r authEventRecorder) {
+	s.authEvents = r
+}
+
+// Close waits for all in-flight asynchronous back-channel logout deliveries
+// to finish before shutdown proceeds.
+func (s *Service) Close() {
+	s.bclWG.Wait()
+}
+
+// accessTokenDuration returns the configured access token TTL, clamped to
+// 1..1440 minutes, falling back to accessTokenTTL when unset or invalid.
+func (s *Service) accessTokenDuration(ctx context.Context) time.Duration {
+	if s.settings == nil {
+		return accessTokenTTL
+	}
+	raw, err := s.settings.Get(ctx, settings.OAuthAccessTokenTTLMinutes)
+	if err != nil {
+		return accessTokenTTL
+	}
+	mins, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil {
+		return accessTokenTTL
+	}
+	if mins < 1 {
+		mins = 1
+	} else if mins > 1440 {
+		mins = 1440
+	}
+	return time.Duration(mins) * time.Minute
+}
+
+// RevokeAllByUser deletes all OAuth authorization codes, opaque access tokens,
+// and refresh tokens belonging to userID.
+func (s *Service) RevokeAllByUser(ctx context.Context, userID string) error {
+	if err := s.store.DeleteCodesByUser(ctx, userID); err != nil {
+		return fmt.Errorf("oauth revoke all by user: %w", err)
+	}
+	if err := s.store.DeleteTokensByUser(ctx, userID); err != nil {
+		return fmt.Errorf("oauth revoke all by user: %w", err)
+	}
+	if err := s.store.DeleteRefreshTokensByUser(ctx, userID); err != nil {
+		return fmt.Errorf("oauth revoke all by user: %w", err)
+	}
+	return nil
+}
+
+// RevokeAllByUserAndApp deletes all OAuth authorization codes, opaque access
+// tokens, and refresh tokens for (userID, appID).
+func (s *Service) RevokeAllByUserAndApp(ctx context.Context, userID, appID string) error {
+	if err := s.store.DeleteCodesByUserAndApp(ctx, userID, appID); err != nil {
+		return fmt.Errorf("oauth revoke all by user and app: %w", err)
+	}
+	if err := s.store.DeleteTokensByUserAndApp(ctx, userID, appID); err != nil {
+		return fmt.Errorf("oauth revoke all by user and app: %w", err)
+	}
+	if err := s.store.DeleteRefreshTokensByUserAndApp(ctx, userID, appID); err != nil {
+		return fmt.Errorf("oauth revoke all by user and app: %w", err)
+	}
+	return nil
 }
 
 // ReloadSigningKeys rebuilds the keyring from the store and installs it.
@@ -238,7 +327,7 @@ func (s *Service) enforceAccessPolicy(ctx context.Context, a *app.App, userID st
 // beyond the app's scope registry, and ErrInvalidTarget when a resource
 // indicator is not one of the app's registered audiences. No code is created in
 // any of those cases.
-func (s *Service) Authorize(ctx context.Context, clientID, redirectURI, scope, resource, state, nonce, codeChallenge, codeChallengeMethod string, sessionCreatedAt time.Time, userID, clientIP string) (*Code, error) {
+func (s *Service) Authorize(ctx context.Context, clientID, redirectURI, scope, resource, state, nonce, codeChallenge, codeChallengeMethod string, sessionCreatedAt time.Time, userID, clientIP, sessionID, impersonatedBy string) (*Code, error) {
 	// Look up app by clientID.
 	a, err := s.loadOAuthApp(ctx, "oauth authorize", clientID)
 	if err != nil {
@@ -320,6 +409,8 @@ func (s *Service) Authorize(ctx context.Context, clientID, redirectURI, scope, r
 		AuthTime:            sessionCreatedAt.UTC(),
 		CodeChallenge:       codeChallenge,
 		CodeChallengeMethod: pkceMethod,
+		SessionID:           sessionID,
+		ImpersonatedBy:      impersonatedBy,
 		ExpiresAt:           time.Now().UTC().Add(authCodeTTL),
 	}
 	if err := s.store.CreateCode(ctx, code); err != nil {

@@ -188,6 +188,7 @@ func (h *Handler) PostUserApps(w http.ResponseWriter, r *http.Request) {
 				h.logger.Error("admin: grant access (bulk)", "user_id", id, "app_id", a.ID, "error", err)
 				hadErr = true
 			} else {
+				h.notifyAccessGranted(ctx, r, id, a.ID, targetUser, a)
 				h.logAudit(r, AuditActionAppGrantAccess, "app", a.ID, a.Name)
 			}
 		} else if !inDesired && inCurrent {
@@ -195,6 +196,7 @@ func (h *Handler) PostUserApps(w http.ResponseWriter, r *http.Request) {
 				h.logger.Error("admin: revoke access (bulk)", "user_id", id, "app_id", a.ID, "error", err)
 				hadErr = true
 			} else {
+				h.notifyAccessRevoked(ctx, r, id, a.ID, targetUser, a)
 				h.logAudit(r, AuditActionAppRevokeAccess, "app", a.ID, a.Name)
 			}
 		}

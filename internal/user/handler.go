@@ -37,6 +37,20 @@ type sessionCreator interface {
 	RevokeSession(ctx context.Context, token string) error
 }
 
+// SessionInfo describes a validated session for logout and impersonation
+// handling without importing the session package (which imports user).
+type SessionInfo struct {
+	PublicID        string
+	UserID          string
+	IsImpersonating bool
+}
+
+// impersonationStopper is an optional extension of sessionCreator satisfied by
+// *session.Service to end impersonation without revoking the admin session.
+type impersonationStopper interface {
+	StopImpersonation(ctx context.Context, sessionID string) error
+}
+
 // settingsReader is the minimal interface for reading site settings.
 // Defined at the consumer boundary (user package) to avoid import cycles.
 type settingsReader interface {
@@ -120,9 +134,13 @@ type Handler struct {
 	passkey secondFactorPasskey
 	// providers lists upstream identity providers for the log-in page.
 	providers ProviderSource
-	tmpl      *template.Template
-	cfg       *config.Config
-	logger    *slog.Logger
+	// impersonationReader extracts active impersonation metadata from a request context.
+	impersonationReader func(context.Context) web.ImpersonationInfo
+	// sessionInspector validates a raw session token for logout handling.
+	sessionInspector func(ctx context.Context, token string) (SessionInfo, error)
+	tmpl             *template.Template
+	cfg              *config.Config
+	logger           *slog.Logger
 }
 
 // NewHandler creates a new Handler with the given dependencies.
@@ -162,6 +180,27 @@ func NewHandler(
 // a nil source renders no provider buttons.
 func (h *Handler) SetProviderSource(src ProviderSource) {
 	h.providers = src
+}
+
+// SetImpersonationReader wires an optional reader that extracts active
+// impersonation metadata from a request context. Must be called before serving
+// requests.
+func (h *Handler) SetImpersonationReader(fn func(context.Context) web.ImpersonationInfo) {
+	h.impersonationReader = fn
+}
+
+// SetSessionInspector wires an optional function that validates a raw session
+// token and returns its metadata for logout handling. Must be called before
+// serving requests.
+func (h *Handler) SetSessionInspector(fn func(ctx context.Context, token string) (SessionInfo, error)) {
+	h.sessionInspector = fn
+}
+
+func (h *Handler) impersonation(r *http.Request) web.ImpersonationInfo {
+	if h.impersonationReader == nil || r == nil {
+		return web.ImpersonationInfo{}
+	}
+	return h.impersonationReader(r.Context())
 }
 
 const (

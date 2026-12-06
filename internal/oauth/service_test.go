@@ -37,6 +37,10 @@ type fakeAppClient struct {
 	evalErr error
 }
 
+func (f *fakeAppClient) GetByID(_ context.Context, _ string) (*app.App, error) {
+	return f.app, f.getErr
+}
+
 func (f *fakeAppClient) GetByClientID(_ context.Context, _ string) (*app.App, error) {
 	return f.app, f.getErr
 }
@@ -112,6 +116,7 @@ func newTestServiceWithDB(t *testing.T, db *sql.DB, testApp *app.App, testUser *
 	// The DB row is seeded with is_active = 1; keep the fake consistent so
 	// IsActive enforcement in ValidateAccessToken/RefreshTokens passes. Tests
 	// that exercise deactivation flip this field explicitly.
+	testApp.IsActive = true
 	testUser.IsActive = true
 
 	apps := &fakeAppClient{app: testApp, access: true}
@@ -182,6 +187,7 @@ func buildTestApp(t *testing.T, clientID, plainSecret string, redirectURIs []str
 		ClientID:         clientID,
 		ClientSecretHash: string(hash),
 		RedirectURIs:     redirectURIs,
+		IsActive:         true,
 		OAuthEnabled:     true,
 	}
 }
@@ -251,7 +257,7 @@ func TestService_Authorize(t *testing.T) {
 				sc.svc = svc
 			}
 
-			code, err := sc.svc.Authorize(context.Background(), tc.clientID, tc.redirectURI, "openid", "", "state-1", "", "", "", time.Now(), testUser.ID, "127.0.0.1")
+			code, err := sc.svc.Authorize(context.Background(), tc.clientID, tc.redirectURI, "openid", "", "state-1", "", "", "", time.Now(), testUser.ID, "127.0.0.1", "", "")
 
 			if tc.wantNoErr {
 				if err == nil {
@@ -291,7 +297,7 @@ func TestService_Authorize(t *testing.T) {
 		}
 		sc.svc = svc
 
-		_, gotErr := sc.svc.Authorize(context.Background(), "unknown-client", redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1")
+		_, gotErr := sc.svc.Authorize(context.Background(), "unknown-client", redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1", "", "")
 		if !errors.Is(gotErr, app.ErrOAuthNotEnabled) {
 			t.Errorf("invalid client: got %v, want ErrOAuthNotEnabled", gotErr)
 		}
@@ -314,7 +320,7 @@ func TestService_Authorize(t *testing.T) {
 		}
 		sc.svc = svc
 
-		_, gotErr := sc.svc.Authorize(context.Background(), clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1")
+		_, gotErr := sc.svc.Authorize(context.Background(), clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1", "", "")
 		if !errors.Is(gotErr, app.ErrOAuthNotEnabled) {
 			t.Errorf("oauth not enabled: got %v, want ErrOAuthNotEnabled", gotErr)
 		}
@@ -336,7 +342,7 @@ func TestService_ExchangeCode(t *testing.T) {
 		testUser := &user.User{Username: "alice", Email: "alice@example.com", Name: "Alice"}
 		sc := newTestServiceWithDB(t, db, testApp, testUser)
 
-		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1")
+		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1", "", "")
 		if err != nil {
 			t.Fatalf("Authorize: %v", err)
 		}
@@ -388,7 +394,7 @@ func TestService_ExchangeCode(t *testing.T) {
 		testUser := &user.User{Username: "alice", Email: "alice@example.com", Name: "Alice"}
 		sc := newTestServiceWithDB(t, db, testApp, testUser)
 
-		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1")
+		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1", "", "")
 		if err != nil {
 			t.Fatalf("Authorize: %v", err)
 		}
@@ -411,7 +417,7 @@ func TestService_ExchangeCode(t *testing.T) {
 		testUser := &user.User{Username: "alice", Email: "alice@example.com", Name: "Alice"}
 		sc := newTestServiceWithDB(t, db, testApp, testUser)
 
-		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1")
+		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1", "", "")
 		if err != nil {
 			t.Fatalf("Authorize: %v", err)
 		}
@@ -438,7 +444,7 @@ func TestService_ExchangeCode(t *testing.T) {
 		testUser := &user.User{Username: "alice", Email: "alice@example.com", Name: "Alice"}
 		sc := newTestServiceWithDB(t, db, testApp, testUser)
 
-		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1")
+		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1", "", "")
 		if err != nil {
 			t.Fatalf("Authorize: %v", err)
 		}
@@ -455,7 +461,7 @@ func TestService_ExchangeCode(t *testing.T) {
 		testUser := &user.User{Username: "alice", Email: "alice@example.com", Name: "Alice"}
 		sc := newTestServiceWithDB(t, db, testApp, testUser)
 
-		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1")
+		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1", "", "")
 		if err != nil {
 			t.Fatalf("Authorize: %v", err)
 		}
@@ -483,7 +489,7 @@ func TestService_RefreshTokens(t *testing.T) {
 		sc := newTestServiceWithDB(t, db, testApp, testUser)
 
 		// Get a refresh token via full code exchange.
-		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1")
+		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1", "", "")
 		if err != nil {
 			t.Fatalf("Authorize: %v", err)
 		}
@@ -546,7 +552,7 @@ func TestService_RefreshTokens(t *testing.T) {
 		testUser := &user.User{Username: "alice", Email: "alice@example.com", Name: "Alice"}
 		sc := newTestServiceWithDB(t, db, testApp, testUser)
 
-		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1")
+		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1", "", "")
 		if err != nil {
 			t.Fatalf("Authorize: %v", err)
 		}
@@ -576,7 +582,7 @@ func TestService_RefreshTokens(t *testing.T) {
 		testUser := &user.User{Username: "alice", Email: "alice@example.com", Name: "Alice"}
 		sc := newTestServiceWithDB(t, db, testApp, testUser)
 
-		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1")
+		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1", "", "")
 		if err != nil {
 			t.Fatalf("Authorize: %v", err)
 		}
@@ -597,7 +603,7 @@ func TestService_RefreshTokens(t *testing.T) {
 		testUser := &user.User{Username: "alice", Email: "alice@example.com", Name: "Alice"}
 		sc := newTestServiceWithDB(t, db, testApp, testUser)
 
-		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1")
+		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1", "", "")
 		if err != nil {
 			t.Fatalf("Authorize: %v", err)
 		}
@@ -628,7 +634,7 @@ func TestService_RefreshTokens(t *testing.T) {
 		testUser := &user.User{Username: "alice", Email: "alice@example.com", Name: "Alice"}
 		sc := newTestServiceWithDB(t, db, testApp, testUser)
 
-		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1")
+		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1", "", "")
 		if err != nil {
 			t.Fatalf("Authorize: %v", err)
 		}
@@ -670,7 +676,7 @@ func TestService_ValidateAccessToken(t *testing.T) {
 		testUser := &user.User{Username: "alice", Email: "alice@example.com", Name: "Alice"}
 		sc := newTestServiceWithDB(t, db, testApp, testUser)
 
-		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1")
+		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1", "", "")
 		if err != nil {
 			t.Fatalf("Authorize: %v", err)
 		}
@@ -731,7 +737,7 @@ func TestService_ValidateAccessToken(t *testing.T) {
 		testUser := &user.User{Username: "alice", Email: "alice@example.com", Name: "Alice"}
 		sc := newTestServiceWithDB(t, db, testApp, testUser)
 
-		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1")
+		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1", "", "")
 		if err != nil {
 			t.Fatalf("Authorize: %v", err)
 		}
@@ -775,7 +781,7 @@ func TestService_ExchangeCode_IDTokenClaims(t *testing.T) {
 	ctx := context.Background()
 
 	// Step 1: Get an authorization code.
-	code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid profile email", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1")
+	code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid profile email", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1", "", "")
 	if err != nil {
 		t.Fatalf("Authorize: %v", err)
 	}
@@ -919,7 +925,7 @@ func TestService_IDToken_AuthTime(t *testing.T) {
 	// Use a well-known session creation time in the past.
 	sessionCreatedAt := time.Date(2024, 1, 15, 10, 30, 0, 0, time.UTC)
 
-	code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", sessionCreatedAt, testUser.ID, "127.0.0.1")
+	code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", sessionCreatedAt, testUser.ID, "127.0.0.1", "", "")
 	if err != nil {
 		t.Fatalf("Authorize: %v", err)
 	}
@@ -978,7 +984,7 @@ func TestService_IDToken_Nonce(t *testing.T) {
 			testUser := &user.User{Username: "nonceuser", Email: "nonce@example.com", Name: "Nonce User"}
 			sc := newTestServiceWithDB(t, db, testApp, testUser)
 
-			code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", tc.nonce, "", "", time.Now(), testUser.ID, "127.0.0.1")
+			code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", tc.nonce, "", "", time.Now(), testUser.ID, "127.0.0.1", "", "")
 			if err != nil {
 				t.Fatalf("Authorize: %v", err)
 			}
@@ -1026,7 +1032,7 @@ func TestService_IDToken_AuthTime_FlowedFromCode(t *testing.T) {
 	// the exchange time and verify the code record's value is used, not now.
 	sessionCreatedAt := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
 
-	code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", sessionCreatedAt, testUser.ID, "127.0.0.1")
+	code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", sessionCreatedAt, testUser.ID, "127.0.0.1", "", "")
 	if err != nil {
 		t.Fatalf("Authorize: %v", err)
 	}
@@ -1075,7 +1081,7 @@ func TestService_IDToken_RefreshOmitsAuthTime(t *testing.T) {
 	testUser := &user.User{Username: "refreshuser", Email: "refresh@example.com", Name: "Refresh User"}
 	sc := newTestServiceWithDB(t, db, testApp, testUser)
 
-	code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1")
+	code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1", "", "")
 	if err != nil {
 		t.Fatalf("Authorize: %v", err)
 	}
@@ -1189,7 +1195,7 @@ func TestService_PKCE(t *testing.T) {
 			testUser := &user.User{Username: "pkceuser", Email: "pkce@example.com", Name: "PKCE User"}
 			sc := newTestServiceWithDB(t, db, testApp, testUser)
 
-			code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", tc.codeChallenge, tc.challengeMethod, time.Now(), testUser.ID, "127.0.0.1")
+			code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", tc.codeChallenge, tc.challengeMethod, time.Now(), testUser.ID, "127.0.0.1", "", "")
 			if tc.wantAuthorizeErr {
 				if err == nil {
 					t.Error("Authorize: expected error, got nil")
@@ -1223,7 +1229,7 @@ func TestService_PKCE(t *testing.T) {
 
 		// Get a code via Authorize with valid S256 challenge.
 		challenge := makeS256Challenge(t, verifier)
-		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", challenge, "S256", time.Now(), testUser.ID, "127.0.0.1")
+		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", challenge, "S256", time.Now(), testUser.ID, "127.0.0.1", "", "")
 		if err != nil {
 			t.Fatalf("Authorize: %v", err)
 		}
@@ -1266,7 +1272,7 @@ func TestService_ExchangeCode_PKCEPublicClient(t *testing.T) {
 		sc := newTestServiceWithDB(t, db, testApp, testUser)
 
 		challenge := makeS256Challenge(t, verifier)
-		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", challenge, "S256", time.Now(), testUser.ID, "127.0.0.1")
+		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", challenge, "S256", time.Now(), testUser.ID, "127.0.0.1", "", "")
 		if err != nil {
 			t.Fatalf("Authorize: %v", err)
 		}
@@ -1295,7 +1301,7 @@ func TestService_ExchangeCode_PKCEPublicClient(t *testing.T) {
 		sc := newTestServiceWithDB(t, db, testApp, testUser)
 
 		challenge := makeS256Challenge(t, verifier)
-		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", challenge, "S256", time.Now(), testUser.ID, "127.0.0.1")
+		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", challenge, "S256", time.Now(), testUser.ID, "127.0.0.1", "", "")
 		if err != nil {
 			t.Fatalf("Authorize: %v", err)
 		}
@@ -1315,7 +1321,7 @@ func TestService_ExchangeCode_PKCEPublicClient(t *testing.T) {
 		sc := newTestServiceWithDB(t, db, testApp, testUser)
 
 		// Authorize without PKCE — this is a confidential client flow.
-		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "" /* no challenge */, "", time.Now(), testUser.ID, "127.0.0.1")
+		code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "" /* no challenge */, "", time.Now(), testUser.ID, "127.0.0.1", "", "")
 		if err != nil {
 			t.Fatalf("Authorize: %v", err)
 		}
@@ -1352,7 +1358,7 @@ func TestService_ExchangeCode_AssignmentClaims(t *testing.T) {
 	sc.apps.tokenGroups = []string{"direct-group", "role-group"}
 
 	ctx := context.Background()
-	code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1")
+	code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1", "", "")
 	if err != nil {
 		t.Fatalf("Authorize: %v", err)
 	}
@@ -1413,7 +1419,7 @@ func TestService_ExchangeCode_EmptyAssignmentClaims(t *testing.T) {
 	sc := newTestServiceWithDB(t, db, testApp, testUser)
 
 	ctx := context.Background()
-	code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1")
+	code, err := sc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "127.0.0.1", "", "")
 	if err != nil {
 		t.Fatalf("Authorize: %v", err)
 	}

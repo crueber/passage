@@ -28,6 +28,7 @@ const (
 	EventOAuthRefreshReuse  = "oauth.refresh_reuse"
 	EventOAuthRevoke        = "oauth.revoke"
 	EventOAuthLogout        = "oauth.logout"
+	EventBackchannelLogout  = "oauth.backchannel_logout"
 
 	// Two-factor authentication. A challenge is issued after a correct password
 	// when the account has TOTP enabled; it is not a login on its own. No event
@@ -57,6 +58,15 @@ const (
 	// authorization code, or id_token claim.
 	EventIDPLogin   = "idp.login"
 	EventIDPFailure = "idp.failure"
+
+	// Administrative user lifecycle, app access, and impersonation events.
+	EventUserDeactivated  = "user.deactivated"
+	EventUserReactivated  = "user.reactivated"
+	EventUserDeleted      = "user.deleted"
+	EventAppAccessGranted = "app.access_granted"
+	EventAppAccessRevoked = "app.access_revoked"
+	EventImpersonateStart = "impersonation.start"
+	EventImpersonateStop  = "impersonation.stop"
 )
 
 // Outcomes describe how an event ended.
@@ -103,6 +113,7 @@ func Names() []string {
 		EventOAuthRefreshReuse,
 		EventOAuthRevoke,
 		EventOAuthLogout,
+		EventBackchannelLogout,
 		EventMFAChallenge,
 		EventMFASuccess,
 		EventMFAFailure,
@@ -114,6 +125,13 @@ func Names() []string {
 		EventAccessDenied,
 		EventIDPLogin,
 		EventIDPFailure,
+		EventUserDeactivated,
+		EventUserReactivated,
+		EventUserDeleted,
+		EventAppAccessGranted,
+		EventAppAccessRevoked,
+		EventImpersonateStart,
+		EventImpersonateStop,
 	}
 }
 

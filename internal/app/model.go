@@ -72,6 +72,10 @@ type App struct {
 	// absolute URIs. Empty means resource indicators are not accepted.
 	AllowedResources []string // stored as newline-separated in DB
 
+	// OIDC Back-Channel Logout 1.0 configuration.
+	BackchannelLogoutURI             string
+	BackchannelLogoutSessionRequired bool
+
 	// Access policy fields. The zero value of each means "no restriction", so
 	// an app with no policy behaves exactly as it did before policies existed.
 	// Parsing and evaluation live in internal/policy; see Service.EvaluateAccess.
@@ -111,6 +115,24 @@ type UserAssignments struct {
 	DirectGroups    map[string]map[string]bool
 	InheritedGroups map[string]map[string]bool
 	Roles           map[string]map[string]bool
+}
+
+// UserAppGrant describes an app granted to a user along with their app-scoped
+// role names and effective (direct plus role-inherited) group names.
+type UserAppGrant struct {
+	App       *App
+	Roles     []string
+	Groups    []string
+	GrantedAt time.Time
+}
+
+// AppUserGrant describes a user granted access to an app along with their
+// app-scoped role names and effective (direct plus role-inherited) group names.
+type AppUserGrant struct {
+	UserID    string
+	Roles     []string
+	Groups    []string
+	GrantedAt time.Time
 }
 
 // Store is the persistence interface for apps. It is defined here, at the
@@ -164,6 +186,13 @@ type Store interface {
 	ListUserAssignments(ctx context.Context, userID string) (*UserAssignments, error)
 	UserRoleNames(ctx context.Context, userID, appID string) ([]string, error)
 	EffectiveGroupNames(ctx context.Context, userID, appID string) ([]string, error)
+	ListAppGrantsForUser(ctx context.Context, userID string) ([]*UserAppGrant, error)
+	ListUserGrantsForApp(ctx context.Context, appID string) ([]*AppUserGrant, error)
+
+	// ApplyInvitationAccess copies grants staged against an invitation onto a
+	// newly created user and clears the staging rows. It is a no-op when
+	// nothing is staged.
+	ApplyInvitationAccess(ctx context.Context, invitationID, userID string) error
 }
 
 // AccessStore is the persistence interface for user-app access grants. It is

@@ -66,17 +66,18 @@ type authEventRecorder interface {
 
 // Handler handles all WebAuthn/passkey HTTP endpoints.
 type Handler struct {
-	wa         webAuthnCeremony
-	credStore  CredentialStore
-	challenges ChallengeStorer
-	users      userLookup
-	sessions   sessionCreator
-	cfg        sessionConfig
-	tmpl       *template.Template
-	logger     *slog.Logger
-	settings   passkeySettingsReader
-	authEvents authEventRecorder
-	mfa        mfaStatusReader
+	wa                  webAuthnCeremony
+	credStore           CredentialStore
+	challenges          ChallengeStorer
+	users               userLookup
+	sessions            sessionCreator
+	cfg                 sessionConfig
+	tmpl                *template.Template
+	logger              *slog.Logger
+	settings            passkeySettingsReader
+	authEvents          authEventRecorder
+	mfa                 mfaStatusReader
+	impersonationReader func(context.Context) web.ImpersonationInfo
 }
 
 // sessionConfig provides cookie configuration for setting the session after passkey login.
@@ -116,6 +117,20 @@ func NewHandler(
 		authEvents: authEvents,
 		mfa:        mfaStatus,
 	}
+}
+
+// SetImpersonationReader wires an optional reader that extracts active
+// impersonation metadata from a request context. Must be called before serving
+// requests.
+func (h *Handler) SetImpersonationReader(fn func(context.Context) web.ImpersonationInfo) {
+	h.impersonationReader = fn
+}
+
+func (h *Handler) impersonation(r *http.Request) web.ImpersonationInfo {
+	if h.impersonationReader == nil || r == nil {
+		return web.ImpersonationInfo{}
+	}
+	return h.impersonationReader(r.Context())
 }
 
 // record emits an authentication event for r, filling in the client address

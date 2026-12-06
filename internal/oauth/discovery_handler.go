@@ -28,6 +28,8 @@ func (h *Handler) Discovery(w http.ResponseWriter, r *http.Request) {
 		"claims_supported":                              []string{"sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "name", "email", "email_verified", "preferred_username", "roles", "groups"},
 		"nonce_supported":                               true,
 		"code_challenge_methods_supported":              []string{"S256"},
+		"backchannel_logout_supported":                  true,
+		"backchannel_logout_session_supported":          true,
 	}
 
 	h.writeJSON(w, http.StatusOK, doc)

@@ -50,6 +50,13 @@ func TestGetLogs_TabSelection(t *testing.T) {
 			wantAbsent: "No authentication events found",
 		},
 		{
+			name:       "webhook deliveries tab",
+			target:     "/admin/logs?tab=webhooks",
+			wantActive: `href="/admin/logs?tab=webhooks" class="tab is-active"`,
+			wantText:   "Lifecycle webhooks are not configured",
+			wantAbsent: "No authentication events found",
+		},
+		{
 			name:       "unknown tab falls back to sign-ins",
 			target:     "/admin/logs?tab=nope",
 			wantActive: `href="/admin/logs?tab=signins" class="tab is-active"`,

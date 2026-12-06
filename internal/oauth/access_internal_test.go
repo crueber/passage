@@ -20,6 +20,7 @@ type accessTestApps struct {
 	app *app.App
 }
 
+func (a *accessTestApps) GetByID(context.Context, string) (*app.App, error)       { return a.app, nil }
 func (a *accessTestApps) GetByClientID(context.Context, string) (*app.App, error) { return a.app, nil }
 func (a *accessTestApps) HasAccess(context.Context, string, string) (bool, error) { return true, nil }
 func (a *accessTestApps) TokenAssignments(context.Context, string, string) ([]string, []string, error) {
@@ -58,6 +59,7 @@ func newAccessTestService(t *testing.T) (*Service, *app.App, *user.User) {
 		ClientID:         "client-jwt",
 		ClientSecretHash: "",
 		RedirectURIs:     []string{"https://rp.example.com/callback"},
+		IsActive:         true,
 		OAuthEnabled:     true,
 	}
 	if _, err := db.ExecContext(ctx, `
@@ -93,7 +95,7 @@ func TestAccessToken_ClaimsAndSignature(t *testing.T) {
 	t.Parallel()
 	svc, a, u := newAccessTestService(t)
 
-	raw, tok, err := svc.buildAccessToken(u, a, "openid profile", "")
+	raw, tok, err := svc.buildAccessToken(context.Background(), u, a, "openid profile", "", "", 0)
 	if err != nil {
 		t.Fatalf("buildAccessToken: %v", err)
 	}
@@ -166,7 +168,7 @@ func TestAccessToken_AudienceIsResource(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			raw, _, err := svc.buildAccessToken(u, a, "openid", tc.resource)
+			raw, _, err := svc.buildAccessToken(context.Background(), u, a, "openid", tc.resource, "", 0)
 			if err != nil {
 				t.Fatalf("buildAccessToken: %v", err)
 			}
@@ -256,7 +258,7 @@ func TestAccessToken_Denylist(t *testing.T) {
 	svc, a, u := newAccessTestService(t)
 	ctx := context.Background()
 
-	raw, _, err := svc.buildAccessToken(u, a, "openid", "")
+	raw, _, err := svc.buildAccessToken(ctx, u, a, "openid", "", "", 0)
 	if err != nil {
 		t.Fatalf("buildAccessToken: %v", err)
 	}

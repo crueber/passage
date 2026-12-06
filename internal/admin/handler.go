@@ -20,6 +20,7 @@ import (
 	"github.com/crueber/passage/internal/settings"
 	"github.com/crueber/passage/internal/user"
 	"github.com/crueber/passage/internal/web"
+	"github.com/crueber/passage/internal/webhook"
 )
 
 // Flash represents a flash message rendered above page content.
@@ -46,6 +47,11 @@ type userServiceOps interface {
 	CreateInvitation(ctx context.Context, emailAddr, name, invitedBy string, ttl time.Duration) (*user.Invitation, error)
 	ListPendingInvitations(ctx context.Context) ([]*user.Invitation, error)
 	RevokeInvitation(ctx context.Context, id string) error
+	// Invitation access staging: what an invitation will grant on acceptance.
+	// Only a pending invitation can be read or edited.
+	GetInvitationByID(ctx context.Context, id string) (*user.Invitation, error)
+	GetInvitationAccess(ctx context.Context, invitationID string) ([]user.InvitationAccess, error)
+	SetInvitationAccess(ctx context.Context, invitationID string, access []user.InvitationAccess) error
 }
 
 // appServiceOps is the minimal interface for app management.
@@ -100,6 +106,36 @@ type sessionServiceOps interface {
 	CountActive(ctx context.Context) (int, error)
 	RevokeSessionByPublicID(ctx context.Context, publicID string) error
 	RevokeAllByUser(ctx context.Context, userID string) error
+	StartImpersonation(ctx context.Context, sessionID string, actor *user.User, targetID string, duration time.Duration) (*user.User, time.Time, error)
+	StopImpersonation(ctx context.Context, sessionID string) error
+}
+
+// oauthLifecycleOps revokes OAuth tokens and dispatches OIDC back-channel
+// logout notifications when sessions, app access, or users are revoked.
+// Backed by *oauth.Service in run.go.
+type oauthLifecycleOps interface {
+	RevokeAllByUser(ctx context.Context, userID string) error
+	RevokeAllByUserAndApp(ctx context.Context, userID, appID string) error
+	NotifyBackchannelLogoutUser(ctx context.Context, userID string, apps []*app.App)
+	NotifyBackchannelLogoutUserApp(ctx context.Context, userID string, a *app.App)
+	NotifyBackchannelLogoutSession(ctx context.Context, sessionID, userID string)
+}
+
+// lifecycleWebhookOps manages lifecycle webhooks and dispatches event
+// deliveries. Implemented by an adapter over *webhook.SQLiteStore and
+// *webhook.Dispatcher in run.go.
+type lifecycleWebhookOps interface {
+	Create(ctx context.Context, w *webhook.Webhook) error
+	Update(ctx context.Context, w *webhook.Webhook, clearSecret bool) error
+	Delete(ctx context.Context, id string) error
+	GetByID(ctx context.Context, id string) (*webhook.Webhook, error)
+	ListGlobal(ctx context.Context) ([]*webhook.Webhook, error)
+	ListByApp(ctx context.Context, appID string) ([]*webhook.Webhook, error)
+	ListAll(ctx context.Context) ([]*webhook.Webhook, error)
+	ListDeliveries(ctx context.Context, limit, offset int) ([]*webhook.DeliveryView, int, error)
+	Dispatch(ctx context.Context, evt webhook.Event) error
+	SendTest(ctx context.Context, webhookID string) error
+	RetryDelivery(ctx context.Context, deliveryID string) error
 }
 
 // credentialCounter is the minimal interface for querying passkey credential counts.
@@ -141,20 +177,22 @@ type loginThrottleAdmin interface {
 
 // Handler holds all admin HTTP handlers in one struct.
 type Handler struct {
-	userStore    userStore
-	userSvc      userServiceOps
-	sessions     sessionServiceOps
-	apps         appServiceOps
-	settings     SettingsStore
-	credentials  credentialCounter
-	mfa          mfaAdmin
-	audit        auditLogger
-	authLog      authLogReader
-	authRecorder authEventRecorder
-	throttle     loginThrottleAdmin
-	apiTokens    apiTokenManager
-	providers    providerManager
-	signingKeys  signingKeyManager
+	userStore      userStore
+	userSvc        userServiceOps
+	sessions       sessionServiceOps
+	apps           appServiceOps
+	settings       SettingsStore
+	credentials    credentialCounter
+	mfa            mfaAdmin
+	audit          auditLogger
+	authLog        authLogReader
+	authRecorder   authEventRecorder
+	throttle       loginThrottleAdmin
+	apiTokens      apiTokenManager
+	providers      providerManager
+	signingKeys    signingKeyManager
+	oauthLifecycle oauthLifecycleOps
+	webhooks       lifecycleWebhookOps
 	// settingsReload applies constructor-bound settings (rate limits, lockout)
 	// after a save. Optional; nil in tests.
 	settingsReload func(ctx context.Context)
@@ -209,6 +247,12 @@ func NewHandler(
 // are held by running components (the rate limiters and the lockout service).
 func (h *Handler) SetSettingsReloader(fn func(ctx context.Context)) { h.settingsReload = fn }
 
+// SetOAuthLifecycle wires OAuth token revocation and back-channel logout hooks.
+func (h *Handler) SetOAuthLifecycle(o oauthLifecycleOps) { h.oauthLifecycle = o }
+
+// SetLifecycleWebhooks wires lifecycle webhook management and event dispatch.
+func (h *Handler) SetLifecycleWebhooks(w lifecycleWebhookOps) { h.webhooks = w }
+
 // Routes registers all admin routes on the given chi.Router.
 // The router should already be mounted at /admin and protected by RequireAdmin.
 func (h *Handler) Routes(r chi.Router) {
@@ -222,6 +266,8 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Get("/users/invite", h.GetInviteUser)
 	r.Post("/users/invite", h.PostInviteUser)
 	r.Post("/users/invitations/{id}/revoke", h.PostRevokeInvitation)
+	r.Get("/users/invitations/{id}/access", h.GetInvitationAccess)
+	r.Post("/users/invitations/{id}/access", h.PostInvitationAccess)
 	r.Get("/users/{id}", h.GetEditUser)
 	r.Post("/users/{id}", h.PostUpdateUser)
 	r.Post("/users/{id}/delete", h.PostDeleteUser)
@@ -229,6 +275,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Post("/users/{id}/unlock", h.PostUnlockUser)
 	r.Post("/users/{id}/reset-mfa", h.PostResetMFA)
 	r.Post("/users/{id}/sessions/revoke-all", h.PostRevokeAllUserSessions)
+	r.Post("/users/{id}/impersonate", h.PostImpersonateUser)
 	r.Get("/users/{id}/apps", h.GetUserApps)
 	r.Post("/users/{id}/apps", h.PostUserApps)
 
@@ -260,6 +307,11 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Post("/apps/{id}/access", h.PostGrantAccess)
 	r.Post("/apps/{id}/oauth/generate", h.PostGenerateOAuthCredentials)
 	r.Post("/apps/{id}/oauth/rotate", h.PostRotateOAuthSecret)
+	r.Get("/apps/{id}/webhooks", h.GetAppWebhooks)
+	r.Post("/apps/{id}/webhooks", h.PostCreateAppWebhook)
+	r.Post("/apps/{id}/webhooks/{webhookId}/update", h.PostUpdateAppWebhook)
+	r.Post("/apps/{id}/webhooks/{webhookId}/delete", h.PostDeleteAppWebhook)
+	r.Post("/apps/{id}/webhooks/{webhookId}/test", h.PostTestAppWebhook)
 
 	// Sessions
 	r.Get("/sessions", h.GetSessions)
@@ -288,9 +340,17 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Post("/providers/{id}", h.PostUpdateProvider)
 	r.Post("/providers/{id}/delete", h.PostDeleteProvider)
 
-	// Logs (sign-ins and admin actions).
+	// Lifecycle webhooks.
+	r.Get("/webhooks", h.GetWebhooks)
+	r.Post("/webhooks", h.PostCreateWebhook)
+	r.Post("/webhooks/{webhookId}/update", h.PostUpdateWebhook)
+	r.Post("/webhooks/{webhookId}/delete", h.PostDeleteWebhook)
+	r.Post("/webhooks/{webhookId}/test", h.PostTestWebhook)
+
+	// Logs (sign-ins, admin actions, and webhook deliveries).
 	r.Get("/audit-log", h.redirectLogs(logTabAdmin))
 	r.Get("/logs", h.GetLogs)
+	r.Post("/logs/webhooks/{deliveryId}/retry", h.PostRetryWebhookDelivery)
 	r.Get("/security-log", h.redirectLogs(logTabSignins))
 }
 
@@ -299,10 +359,11 @@ func (h *Handler) Routes(r chi.Router) {
 // basePage is embedded into every admin page data struct.
 type basePage struct {
 	web.Themed
-	ActiveNav string
-	UserName  string
-	Flash     *Flash
-	CSRFToken string
+	ActiveNav    string
+	UserName     string
+	ActingUserID string
+	Flash        *Flash
+	CSRFToken    string
 }
 
 // pageTheme returns the signed-in admin's theme override, or "" for the server
@@ -310,6 +371,14 @@ type basePage struct {
 func pageTheme(r *http.Request) string {
 	if u, ok := session.UserFromContext(r.Context()); ok && u != nil {
 		return u.Theme
+	}
+	return ""
+}
+
+// pageUserID returns the signed-in admin's user ID from context, if present.
+func pageUserID(r *http.Request) string {
+	if u, ok := session.UserFromContext(r.Context()); ok && u != nil {
+		return u.ID
 	}
 	return ""
 }
@@ -329,12 +398,7 @@ func pageUserName(r *http.Request) string {
 // base constructs a basePage for the given request, populating the CSRF token
 // from the request context (set by csrf.ProtectAuthenticated middleware).
 func (h *Handler) base(r *http.Request, nav string) basePage {
-	return basePage{
-		Themed:    web.NewThemed(pageTheme(r)),
-		ActiveNav: nav,
-		UserName:  pageUserName(r),
-		CSRFToken: csrf.TokenFromContext(r.Context()),
-	}
+	return h.baseFlash(r, nav, nil)
 }
 
 // smtpConfigured reports whether the live SMTP settings can send mail.
@@ -347,11 +411,12 @@ func (h *Handler) smtpConfigured(ctx context.Context) bool {
 // baseFlash constructs a basePage with an attached Flash message.
 func (h *Handler) baseFlash(r *http.Request, nav string, flash *Flash) basePage {
 	return basePage{
-		Themed:    web.NewThemed(pageTheme(r)),
-		ActiveNav: nav,
-		UserName:  pageUserName(r),
-		Flash:     flash,
-		CSRFToken: csrf.TokenFromContext(r.Context()),
+		Themed:       web.NewThemed(pageTheme(r)),
+		ActiveNav:    nav,
+		UserName:     pageUserName(r),
+		ActingUserID: pageUserID(r),
+		Flash:        flash,
+		CSRFToken:    csrf.TokenFromContext(r.Context()),
 	}
 }
 
@@ -383,6 +448,14 @@ func flashFromQuery(code string) *Flash {
 		return &Flash{Type: "success", Message: "Invitation sent. No account exists until the recipient accepts."}
 	case "invite-revoked":
 		return &Flash{Type: "success", Message: "Invitation revoked. The link no longer works."}
+	case "invite-access-saved":
+		return &Flash{Type: "success", Message: "Invitation access saved. It is granted when the recipient accepts."}
+	case "invite-not-found":
+		return &Flash{Type: "error", Message: "That invitation no longer exists."}
+	case "invite-locked":
+		return &Flash{Type: "error", Message: "That invitation can no longer be edited: it has been accepted or has expired."}
+	case "invite-access-invalid":
+		return &Flash{Type: "error", Message: "Those groups or roles do not all belong to the selected apps. Nothing was saved."}
 	case "unlocked":
 		return &Flash{Type: "success", Message: "Account unlocked."}
 	case "mfa-reset":
@@ -403,6 +476,24 @@ func flashFromQuery(code string) *Flash {
 		return &Flash{Type: "error", Message: "You cannot delete your own account."}
 	case "delete-has-audit":
 		return &Flash{Type: "error", Message: "This user has audit log history and cannot be deleted. Deactivate the account instead."}
+	case "impersonate-self":
+		return &Flash{Type: "error", Message: "You cannot impersonate your own account."}
+	case "impersonate-admin":
+		return &Flash{Type: "error", Message: "Administrator accounts cannot be impersonated."}
+	case "impersonate-inactive":
+		return &Flash{Type: "error", Message: "Inactive accounts cannot be impersonated."}
+	case "impersonate-stopped":
+		return &Flash{Type: "success", Message: "Stopped impersonating user."}
+	case "webhook-created":
+		return &Flash{Type: "success", Message: "Webhook created."}
+	case "webhook-updated":
+		return &Flash{Type: "success", Message: "Webhook saved."}
+	case "webhook-deleted":
+		return &Flash{Type: "success", Message: "Webhook deleted."}
+	case "webhook-tested":
+		return &Flash{Type: "success", Message: "Test webhook delivery queued."}
+	case "webhook-retried":
+		return &Flash{Type: "success", Message: "Webhook delivery queued for retry."}
 	case "error":
 		return &Flash{Type: "error", Message: "An error occurred. Please try again."}
 	default:
@@ -455,4 +546,65 @@ func (h *Handler) logAudit(r *http.Request, action, targetType, targetID, target
 		TargetName: targetName,
 		IPAddress:  web.ClientIP(r),
 	})
+}
+
+// PostStopImpersonation ends an active impersonation session and returns the
+// acting admin to the target user's admin page. It is intended to be mounted
+// outside /admin (at /impersonate/stop) because /admin rejects impersonated
+// sessions.
+func (h *Handler) PostStopImpersonation(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	sess, ok := session.SessionFromContext(ctx)
+	if !ok || !sess.IsImpersonating() {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+
+	targetID := *sess.ImpersonatingUserID
+	actor := sess.ImpersonatedBy
+
+	targetName := targetID
+	if target, err := h.userStore.GetByID(ctx, targetID); err == nil && target != nil {
+		targetName = target.Username
+	}
+
+	if err := h.sessions.StopImpersonation(ctx, sess.ID); err != nil {
+		h.logger.Error("admin: stop impersonation", "session_public_id", sess.PublicID, "error", err)
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+
+	if h.oauthLifecycle != nil {
+		h.oauthLifecycle.NotifyBackchannelLogoutSession(ctx, sess.PublicID, targetID)
+	}
+
+	actorID, actorName := "", ""
+	if actor != nil {
+		actorID = actor.ID
+		actorName = actor.Username
+	}
+	if h.audit != nil {
+		h.audit.Log(ctx, &AuditEvent{
+			ActorID:    actorID,
+			ActorName:  actorName,
+			Action:     AuditActionUserImpersonateStop,
+			TargetType: "user",
+			TargetID:   targetID,
+			TargetName: targetName,
+			IPAddress:  web.ClientIP(r),
+		})
+	}
+	if h.authRecorder != nil {
+		h.authRecorder.Record(ctx, authlog.Event{
+			Event:     authlog.EventImpersonateStop,
+			Outcome:   authlog.OutcomeSuccess,
+			UserID:    targetID,
+			Username:  targetName,
+			IP:        authlog.ClientIP(r),
+			UserAgent: r.UserAgent(),
+			Detail:    "actor=" + actorName,
+		})
+	}
+
+	http.Redirect(w, r, "/admin/users/"+targetID+"?flash=impersonate-stopped", http.StatusSeeOther)
 }

@@ -112,34 +112,50 @@ func (s *Service) ExchangeCode(ctx context.Context, code, clientID, clientSecret
 	if err != nil {
 		return nil, err
 	}
-	_, accessToken, err := s.buildAccessToken(u, a, grantedScope, grantedResource)
+	ttl := s.accessTokenDuration(ctx)
+	if codeRecord.ImpersonatedBy != "" && ttl > impersonatedAccessTokenMaxTTL {
+		ttl = impersonatedAccessTokenMaxTTL
+	}
+	_, accessToken, err := s.buildAccessToken(ctx, u, a, grantedScope, grantedResource, codeRecord.ImpersonatedBy, ttl)
 	if err != nil {
 		return nil, fmt.Errorf("oauth exchange code: issue access token: %w", err)
 	}
 
-	// Create refresh token. FamilyID is left empty so the store starts a new
-	// rotation family for this grant.
-	refreshToken := &RefreshToken{
-		AppID:     a.ID,
-		UserID:    u.ID,
-		Scopes:    grantedScope,
-		ExpiresAt: time.Now().UTC().Add(refreshTokenTTL),
-	}
-	if err := s.store.CreateRefreshToken(ctx, refreshToken); err != nil {
-		return nil, fmt.Errorf("oauth exchange code: create refresh token: %w", err)
+	// Suppress refresh tokens for impersonated sessions so an admin's session
+	// cannot mint long-lived offline credentials on behalf of the user.
+	var refreshTokenStr string
+	if codeRecord.ImpersonatedBy == "" {
+		// Create refresh token. FamilyID is left empty so the store starts a new
+		// rotation family for this grant.
+		refreshToken := &RefreshToken{
+			AppID:     a.ID,
+			UserID:    u.ID,
+			Scopes:    grantedScope,
+			ExpiresAt: time.Now().UTC().Add(refreshTokenTTL),
+		}
+		if err := s.store.CreateRefreshToken(ctx, refreshToken); err != nil {
+			return nil, fmt.Errorf("oauth exchange code: create refresh token: %w", err)
+		}
+		refreshTokenStr = refreshToken.Token
 	}
 
 	// Build and sign the id_token JWT.
-	idToken, err := s.buildIDToken(ctx, u, a.ID, clientID, codeRecord.AuthTime, codeRecord.Nonce)
+	idToken, err := s.buildIDToken(ctx, u, a.ID, clientID, codeRecord.AuthTime, codeRecord.Nonce, codeRecord.SessionID, codeRecord.ImpersonatedBy)
 	if err != nil {
 		return nil, fmt.Errorf("oauth exchange code: build id token: %w", err)
+	}
+
+	if codeRecord.SessionID != "" && a.BackchannelLogoutURI != "" {
+		if err := s.store.UpsertBackchannelSession(ctx, codeRecord.SessionID, u.ID, a.ID, time.Now().UTC().Add(refreshTokenTTL)); err != nil {
+			return nil, fmt.Errorf("oauth exchange code: track backchannel session: %w", err)
+		}
 	}
 
 	return &TokenResponse{
 		AccessToken:  accessToken.Token,
 		TokenType:    "Bearer",
-		ExpiresIn:    int(accessTokenTTL.Seconds()),
-		RefreshToken: refreshToken.Token,
+		ExpiresIn:    int(ttl.Seconds()),
+		RefreshToken: refreshTokenStr,
 		IDToken:      idToken,
 		Scope:        grantedScope,
 	}, nil
@@ -265,7 +281,8 @@ func (s *Service) RefreshTokens(ctx context.Context, refreshToken, clientID, cli
 	}
 
 	// Create new access token.
-	_, accessToken, err := s.buildAccessToken(u, a, grantedScope, grantedResource)
+	ttl := s.accessTokenDuration(ctx)
+	_, accessToken, err := s.buildAccessToken(ctx, u, a, grantedScope, grantedResource, "", ttl)
 	if err != nil {
 		return nil, fmt.Errorf("oauth refresh tokens: issue access token: %w", err)
 	}
@@ -288,7 +305,7 @@ func (s *Service) RefreshTokens(ctx context.Context, refreshToken, clientID, cli
 	// auth_time is omitted: the original authentication time is not persisted on refresh
 	// tokens, and using rt.CreatedAt would be misleading (it reflects token issuance, not
 	// the user's actual authentication event). Omitting auth_time is safer per OIDC Core §2.
-	idToken, err := s.buildIDToken(ctx, u, a.ID, clientID, time.Time{}, "")
+	idToken, err := s.buildIDToken(ctx, u, a.ID, clientID, time.Time{}, "", "", "")
 	if err != nil {
 		return nil, fmt.Errorf("oauth refresh tokens: build id token: %w", err)
 	}
@@ -296,7 +313,7 @@ func (s *Service) RefreshTokens(ctx context.Context, refreshToken, clientID, cli
 	return &TokenResponse{
 		AccessToken:  accessToken.Token,
 		TokenType:    "Bearer",
-		ExpiresIn:    int(accessTokenTTL.Seconds()),
+		ExpiresIn:    int(ttl.Seconds()),
 		RefreshToken: newRefreshToken.Token,
 		IDToken:      idToken,
 		Scope:        grantedScope,
@@ -334,6 +351,24 @@ func (s *Service) ValidateAccessToken(ctx context.Context, token string) (*user.
 	// matching session.ValidateSession semantics.
 	if !u.IsActive {
 		return nil, nil, ErrUserInactive
+	}
+
+	a, err := s.apps.GetByID(ctx, t.AppID)
+	if err != nil {
+		if errors.Is(err, app.ErrNotFound) {
+			return nil, nil, ErrTokenNotFound
+		}
+		return nil, nil, fmt.Errorf("oauth validate access token: get app: %w", err)
+	}
+	if !a.IsActive {
+		return nil, nil, fmt.Errorf("oauth validate access token: app inactive: %w", ErrAccessRevoked)
+	}
+	hasAccess, err := s.apps.HasAccess(ctx, u.ID, t.AppID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("oauth validate access token: check access: %w", err)
+	}
+	if !hasAccess {
+		return nil, nil, ErrAccessRevoked
 	}
 
 	return u, t, nil
@@ -459,7 +494,7 @@ func (s *Service) IntrospectToken(ctx context.Context, token, tokenTypeHint, cli
 				}
 				return nil, fmt.Errorf("oauth introspect: get access token: %w", err)
 			}
-			if t.AppID != a.ID || time.Now().UTC().After(t.ExpiresAt) {
+			if !a.IsActive || t.AppID != a.ID || time.Now().UTC().After(t.ExpiresAt) {
 				return nil, nil
 			}
 			u, err := s.users.GetByID(ctx, t.UserID)
@@ -472,6 +507,13 @@ func (s *Service) IntrospectToken(ctx context.Context, token, tokenTypeHint, cli
 			if !u.IsActive {
 				return nil, nil
 			}
+			hasAccess, err := s.apps.HasAccess(ctx, u.ID, a.ID)
+			if err != nil {
+				return nil, fmt.Errorf("oauth introspect: check access: %w", err)
+			}
+			if !hasAccess {
+				return nil, nil
+			}
 			return s.tokenInfo(a, u, t.Scopes, t.CreatedAt, t.ExpiresAt, "Bearer", a.ClientID), nil
 		}
 
@@ -482,7 +524,7 @@ func (s *Service) IntrospectToken(ctx context.Context, token, tokenTypeHint, cli
 			}
 			return nil, fmt.Errorf("oauth introspect: get refresh token: %w", err)
 		}
-		if rt.AppID != a.ID || rt.UsedAt != nil || time.Now().UTC().After(rt.ExpiresAt) {
+		if !a.IsActive || rt.AppID != a.ID || rt.UsedAt != nil || time.Now().UTC().After(rt.ExpiresAt) {
 			return nil, nil
 		}
 		u, err := s.users.GetByID(ctx, rt.UserID)
@@ -493,6 +535,13 @@ func (s *Service) IntrospectToken(ctx context.Context, token, tokenTypeHint, cli
 			return nil, fmt.Errorf("oauth introspect: get user: %w", err)
 		}
 		if !u.IsActive {
+			return nil, nil
+		}
+		hasAccess, err := s.apps.HasAccess(ctx, u.ID, a.ID)
+		if err != nil {
+			return nil, fmt.Errorf("oauth introspect: check access: %w", err)
+		}
+		if !hasAccess {
 			return nil, nil
 		}
 		return s.tokenInfo(a, u, rt.Scopes, rt.CreatedAt, rt.ExpiresAt, tokenKindRefresh, a.ClientID), nil

@@ -1,0 +1,161 @@
+{{define "admin-app-webhooks"}}
+<!DOCTYPE html>
+<html lang="en" data-theme="{{theme .}}">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Webhooks — {{.App.Name}} — Passage Admin</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/favicon.ico" sizes="32x32">
+  <link rel="stylesheet" href="/static/passage.css">
+  <link rel="stylesheet" href="/static/themes.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+{{template "admin-header" .}}
+{{template "admin-nav" .}}
+<main class="content">
+  {{template "admin-flash" .}}
+
+  <div class="page-head">
+    <div>
+      <h1 class="page-title">{{.App.Name}}</h1>
+      <p class="page-sub td-mono">{{.App.Slug}}</p>
+    </div>
+    <a class="btn btn-ghost btn-sm" href="/admin/apps">{{template "ic-chevron-left"}}Back to apps</a>
+  </div>
+  {{template "admin-app-tabs" .}}
+
+  <div class="max-w-2xl">
+    <h2 class="mb-4 font-semibold text-ink">{{if .IsEdit}}Edit webhook{{else}}Add webhook for {{.App.Name}}{{end}}</h2>
+    <form method="POST"
+          action="{{if .IsEdit}}/admin/apps/{{.App.ID}}/webhooks/{{.EditWebhook.ID}}/update{{else}}/admin/apps/{{.App.ID}}/webhooks{{end}}"
+          class="card space-y-4 p-5 sm:p-6">
+      {{csrfField .CSRFToken}}
+
+      <div>
+        <label class="label" for="webhook-url">Endpoint URL</label>
+        <input class="input font-mono text-xs" type="url" id="webhook-url" name="url" required
+               autocomplete="off" placeholder="https://app.example.com/webhooks/passage"
+               value="{{.DraftWebhook.URL}}">
+        <p class="help">Absolute <span class="td-mono">http</span> or <span class="td-mono">https</span> URL. Receives lifecycle events affecting {{.App.Name}}.</p>
+      </div>
+
+      <div class="grid gap-4 sm:grid-cols-2">
+        <div>
+          <label class="label" for="webhook-secret">Signing secret</label>
+          <input class="input" type="password" id="webhook-secret" name="secret"
+                 autocomplete="new-password"
+                 placeholder="{{if and .IsEdit .EditWebhook.HasSecret}}Leave blank to keep existing secret{{else}}Optional HMAC-SHA256 secret{{end}}">
+          <p class="help">Signs payloads with <span class="td-mono">X-Passage-Signature: sha256=...</span>.</p>
+          {{if and .IsEdit .EditWebhook.HasSecret}}
+          <label class="checkbox mt-2" for="clear_secret">
+            <input type="checkbox" id="clear_secret" name="clear_secret">
+            Remove stored signing secret
+          </label>
+          {{end}}
+        </div>
+
+        <div>
+          <label class="label" for="webhook-timeout">Timeout (seconds)</label>
+          <input class="input sm:max-w-xs" type="number" id="webhook-timeout" name="timeout_seconds"
+                 min="1" max="60" value="{{.DraftWebhook.TimeoutSeconds}}">
+          <p class="help">Per-request timeout between 1 and 60 seconds.</p>
+        </div>
+      </div>
+
+      <fieldset class="rounded-lg border border-line p-4">
+        <legend class="label px-1">Subscribed events</legend>
+        <div class="check-list">
+          {{range .AllEvents}}
+          <label class="checkbox">
+            <input type="checkbox" name="events" value="{{.}}"{{if index $.CheckedEvents .}} checked{{end}}>
+            <span class="td-mono">{{.}}</span>
+          </label>
+          {{end}}
+        </div>
+        <p class="help">Leave all unchecked to subscribe to every lifecycle event for this app.</p>
+      </fieldset>
+
+      <label class="checkbox" for="webhook-enabled">
+        <input type="checkbox" id="webhook-enabled" name="enabled"{{if .DraftWebhook.Enabled}} checked{{end}}>
+        Enabled
+      </label>
+
+      <div class="flex gap-2 pt-1">
+        <button type="submit" class="btn btn-primary">{{if .IsEdit}}Save changes{{else}}Add webhook{{end}}</button>
+        {{if .IsEdit}}<a class="btn btn-outline" href="/admin/apps/{{.App.ID}}/webhooks">Cancel</a>{{end}}
+      </div>
+    </form>
+  </div>
+
+  {{if not .IsEdit}}
+  <section class="mt-8">
+    <h2 class="mb-3 font-semibold text-ink">App webhooks</h2>
+    {{if .Webhooks}}
+    <div class="table-wrap">
+      <table class="table">
+        <thead>
+          <tr>
+            <th scope="col">URL</th>
+            <th scope="col">Events</th>
+            <th scope="col">State</th>
+            <th scope="col" class="text-right">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{range .Webhooks}}
+          <tr>
+            <td class="max-w-xs truncate"><span class="td-mono" title="{{.URL}}">{{.URL}}</span></td>
+            <td class="td-muted">
+              {{if .Events}}
+                {{range $i, $ev := .Events}}{{if $i}}, {{end}}<code class="rounded bg-raised px-1.5 py-0.5 font-mono text-xs">{{$ev}}</code>{{end}}
+              {{else}}
+                All events
+              {{end}}
+            </td>
+            <td>
+              <div class="flex flex-wrap items-center gap-1.5">
+                {{if .Enabled}}
+                <span class="badge badge-green">Enabled</span>
+                {{else}}
+                <span class="badge badge-gray">Disabled</span>
+                {{end}}
+                {{if .HasSecret}}
+                <span class="badge badge-amber">Signed</span>
+                {{end}}
+              </div>
+            </td>
+            <td>
+              <div class="flex flex-wrap justify-end gap-1.5">
+                <a class="btn btn-outline btn-sm" href="/admin/apps/{{$.App.ID}}/webhooks?edit={{.ID}}">Edit</a>
+                <form method="POST" action="/admin/apps/{{$.App.ID}}/webhooks/{{.ID}}/test" class="inline">
+                  {{csrfField $.CSRFToken}}
+                  <button type="submit" class="btn btn-outline btn-sm">Send test</button>
+                </form>
+                <form method="POST" action="/admin/apps/{{$.App.ID}}/webhooks/{{.ID}}/delete" class="inline">
+                  {{csrfField $.CSRFToken}}
+                  <button type="submit" class="btn btn-danger btn-sm"
+                          data-confirm="Delete this webhook? Pending and historical deliveries for it will also be removed.">Delete</button>
+                </form>
+              </div>
+            </td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}
+    <div class="empty">
+      {{template "ic-arrow-up-right"}}
+      <p class="empty-title">No webhooks configured for this app</p>
+      <p class="empty-sub">Add one above to notify this app when users or access grants change.</p>
+    </div>
+    {{end}}
+  </section>
+  {{end}}
+</main>
+{{template "admin-footer" .}}
+</body>
+</html>
+{{end}}

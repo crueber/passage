@@ -6,5 +6,6 @@
   <a href="/admin/apps/{{.App.ID}}/groups" class="tab{{if eq .ActiveTab "groups"}} is-active{{end}}"{{if eq .ActiveTab "groups"}} aria-current="page"{{end}}>Groups</a>
   <a href="/admin/apps/{{.App.ID}}/roles" class="tab{{if eq .ActiveTab "roles"}} is-active{{end}}"{{if eq .ActiveTab "roles"}} aria-current="page"{{end}}>Roles</a>
   <a href="/admin/apps/{{.App.ID}}/policies" class="tab{{if eq .ActiveTab "policies"}} is-active{{end}}"{{if eq .ActiveTab "policies"}} aria-current="page"{{end}}>Policies</a>
+  <a href="/admin/apps/{{.App.ID}}/webhooks" class="tab{{if eq .ActiveTab "webhooks"}} is-active{{end}}"{{if eq .ActiveTab "webhooks"}} aria-current="page"{{end}}>Webhooks</a>
 </nav>
 {{end}}

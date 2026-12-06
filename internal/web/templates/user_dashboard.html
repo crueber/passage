@@ -5,6 +5,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>My Apps — Passage</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/favicon.ico" sizes="32x32">
   <link rel="stylesheet" href="/static/passage.css">
   <link rel="stylesheet" href="/static/themes.css">
   <script src="/static/app.js" defer></script>
@@ -22,7 +24,7 @@
       <span>Verify your email &mdash; we sent a link to <strong>{{.User.Email}}</strong>.</span>
       <form method="post" action="/verify-email/resend" class="shrink-0">
         {{csrfField .CSRFToken}}
-        <button type="submit" class="btn btn-sm btn-outline">Resend verification email</button>
+        <button type="submit" class="btn btn-sm btn-outline"{{if .Impersonation.Active}} disabled{{end}}>Resend verification email</button>
       </form>
     </div>
   </div>

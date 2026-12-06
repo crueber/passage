@@ -26,6 +26,7 @@ import (
 type sessionValidator interface {
 	ValidateSession(ctx context.Context, token string) (*session.Session, *user.User, error)
 	RevokeSession(ctx context.Context, token string) error
+	StopImpersonation(ctx context.Context, sessionID string) error
 }
 
 // mfaGate reports whether the global MFA policy blocks a user who has not
@@ -158,7 +159,7 @@ func (h *Handler) checkAuth(w http.ResponseWriter, r *http.Request, host string)
 	}
 
 	// Validate session.
-	_, u, err := h.sessions.ValidateSession(ctx, cookie.Value)
+	sess, u, err := h.sessions.ValidateSession(ctx, cookie.Value)
 	if err != nil {
 		h.logger.Debug("forward auth: session validation failed", "error", err)
 		w.WriteHeader(http.StatusUnauthorized)
@@ -169,8 +170,9 @@ func (h *Handler) checkAuth(w http.ResponseWriter, r *http.Request, host string)
 	// forward-auth would be the way around it. Deny with 403 rather than a
 	// redirect: nginx's auth_request treats anything but 2xx/401/403 as an
 	// error, so a 302 here would surface as a 500. The browser can reach
-	// /mfa/setup directly to satisfy the policy.
-	if h.mfa != nil && h.mfa.MFABlocked(ctx, u.ID) {
+	// /mfa/setup directly to satisfy the policy. Active impersonation skips
+	// the gate so an admin viewing an un-enrolled user is not blocked.
+	if !sess.IsImpersonating() && h.mfa != nil && h.mfa.MFABlocked(ctx, u.ID) {
 		h.logger.Debug("forward auth: mfa enrollment required", "user_id", u.ID, "host", host)
 		http.Error(w, "Two-factor authentication enrollment required", http.StatusForbidden)
 		return
@@ -218,12 +220,16 @@ func (h *Handler) checkAuth(w http.ResponseWriter, r *http.Request, host string)
 		h.logger.Info("forward auth: access policy denied",
 			"user_id", u.ID, "username", u.Username, "app_id", a.ID, "app_slug", a.Slug,
 			"reason", decision.Reason, "client_ip", authlog.ClientIP(r))
+		detail := "app=" + a.Slug + " reason=" + decision.Reason
+		if sess.IsImpersonating() && sess.ImpersonatedBy != nil {
+			detail += " impersonated_by=" + sess.ImpersonatedBy.Username
+		}
 		h.record(r, authlog.Event{
 			Event:    authlog.EventAccessDenied,
 			Outcome:  authlog.OutcomeFailure,
 			UserID:   u.ID,
 			Username: u.Username,
-			Detail:   "app=" + a.Slug + " reason=" + decision.Reason,
+			Detail:   detail,
 		})
 		http.Error(w, "Access denied", http.StatusForbidden)
 		return
@@ -239,6 +245,9 @@ func (h *Handler) checkAuth(w http.ResponseWriter, r *http.Request, host string)
 	w.Header().Set("X-Passage-Name", u.Name)
 	w.Header().Set("X-Passage-User-ID", u.ID)
 	w.Header().Set("X-Passage-Is-Admin", isAdmin)
+	if sess.IsImpersonating() && sess.ImpersonatedBy != nil {
+		w.Header().Set("X-Passage-Impersonated-By", sess.ImpersonatedBy.Username)
+	}
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -254,12 +263,23 @@ func (h *Handler) AuthStart(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/login", http.StatusFound)
 }
 
-// SignOut revokes the current session cookie and returns 200.
+// SignOut revokes the current session cookie and returns 200. When the current
+// session is actively impersonating another user, it stops impersonation
+// instead of revoking or clearing the admin's session cookie.
 func (h *Handler) SignOut(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	cookie, err := r.Cookie(h.cfg.Session.EffectiveCookieName())
 	if err == nil && cookie.Value != "" {
+		sess, _, valErr := h.sessions.ValidateSession(ctx, cookie.Value)
+		if valErr == nil && sess != nil && sess.IsImpersonating() {
+			if stopErr := h.sessions.StopImpersonation(ctx, cookie.Value); stopErr != nil {
+				h.logger.Warn("sign out: stop impersonation", "error", stopErr)
+			}
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		// Ignore "not found" errors — session may already be expired/deleted.
-		if err := h.sessions.RevokeSession(r.Context(), cookie.Value); err != nil {
+		if err := h.sessions.RevokeSession(ctx, cookie.Value); err != nil {
 			h.logger.Debug("sign out: revoke session", "error", err)
 		} else {
 			h.record(r, authlog.Event{

@@ -5,6 +5,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Sessions — Passage</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/favicon.ico" sizes="32x32">
   <link rel="stylesheet" href="/static/passage.css">
   <link rel="stylesheet" href="/static/themes.css">
   <script src="/static/app.js" defer></script>
@@ -23,11 +25,16 @@
       <form method="POST" action="/sessions/revoke-all">
         {{csrfField .CSRFToken}}
         <button type="submit" class="btn btn-danger btn-sm"
-                data-confirm="Sign out of every device, including this one?">Sign out everywhere</button>
+                data-confirm="Sign out of every device, including this one?"{{if .Impersonation.Active}} disabled{{end}}>Sign out everywhere</button>
       </form>
       {{end}}
     </div>
     {{template "flash" .}}
+    {{if .Impersonation.Active}}
+    <div role="status" class="note note-warn mb-5">
+      Session revocations are disabled while impersonating a user.
+    </div>
+    {{end}}
 
     {{if .Sessions}}
     <div class="table-wrap">
@@ -59,7 +66,7 @@
                 {{csrfField $.CSRFToken}}
                 <input type="hidden" name="public_id" value="{{.PublicID}}">
                 <button type="submit" class="btn btn-danger btn-sm"
-                        {{if .Current}}data-confirm="This is your current session. Sign out?"{{else}}data-confirm="Revoke this session?"{{end}}>Revoke</button>
+                        {{if .Current}}data-confirm="This is your current session. Sign out?"{{else}}data-confirm="Revoke this session?"{{end}}{{if $.Impersonation.Active}} disabled{{end}}>Revoke</button>
               </form>
             </td>
           </tr>

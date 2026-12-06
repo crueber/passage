@@ -6,6 +6,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="csrf-token" content="{{.CSRFToken}}">
   <title>Security — Passage</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/favicon.ico" sizes="32x32">
   <link rel="stylesheet" href="/static/passage.css">
   <link rel="stylesheet" href="/static/themes.css">
   <script src="/static/passkey.js" defer></script>
@@ -23,6 +25,11 @@
       </div>
     </div>
     {{template "flash" .}}
+    {{if .Impersonation.Active}}
+    <div role="status" class="note note-warn mb-5">
+      Credential, MFA, and password changes are disabled while impersonating a user.
+    </div>
+    {{end}}
 
     <nav class="tabs" aria-label="Security sections">
       <a href="/passkeys" class="tab{{if eq .ActiveTab "passkeys"}} is-active{{end}}"{{if eq .ActiveTab "passkeys"}} aria-current="page"{{end}}>Passkeys</a>
@@ -64,7 +71,7 @@
                    autocomplete="current-password" required>
           </div>
           <button type="submit" class="btn btn-outline mt-4"
-                  data-confirm="Replace all recovery codes? Existing codes will stop working.">Regenerate codes</button>
+                  data-confirm="Replace all recovery codes? Existing codes will stop working."{{if .Impersonation.Active}} disabled{{end}}>Regenerate codes</button>
         </form>
 
         <form method="POST" action="/mfa/disable">
@@ -77,7 +84,7 @@
                    autocomplete="current-password" required>
           </div>
           <button type="submit" class="btn btn-danger mt-4"
-                  data-confirm="Turn off two-factor authentication? Your account will only need a password.">Disable</button>
+                  data-confirm="Turn off two-factor authentication? Your account will only need a password."{{if .Impersonation.Active}} disabled{{end}}>Disable</button>
         </form>
       </div>
       {{else}}
@@ -124,7 +131,7 @@
                    autocomplete="new-password" required minlength="8">
           </div>
         </div>
-        <button type="submit" class="btn btn-primary mt-6">{{if .HasPassword}}Change password{{else}}Set password{{end}}</button>
+        <button type="submit" class="btn btn-primary mt-6"{{if .Impersonation.Active}} disabled{{end}}>{{if .HasPassword}}Change password{{else}}Set password{{end}}</button>
       </form>
     </section>
     {{else}}
@@ -142,7 +149,7 @@
                  placeholder="e.g. MacBook Touch ID" maxlength="64" autocomplete="off">
           <p class="help">A label to help you identify this passkey.</p>
         </div>
-        <button type="button" id="register-passkey-btn" class="btn btn-primary mt-6">{{template "ic-key"}}Register passkey</button>
+        <button type="button" id="register-passkey-btn" class="btn btn-primary mt-6"{{if .Impersonation.Active}} disabled{{end}}>{{template "ic-key"}}Register passkey</button>
         <p id="passkey-register-status" class="help" aria-live="polite"></p>
       </section>
 
@@ -168,7 +175,7 @@
                 <td class="text-right">
                   <form method="POST" action="/passkeys/delete/{{.ID}}">
                     {{csrfField $.CSRFToken}}
-                    <button type="submit" class="btn btn-danger btn-sm" data-confirm="Remove this passkey?">Remove</button>
+                    <button type="submit" class="btn btn-danger btn-sm" data-confirm="Remove this passkey?"{{if $.Impersonation.Active}} disabled{{end}}>Remove</button>
                   </form>
                 </td>
               </tr>

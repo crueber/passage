@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/crueber/passage/internal/user"
 )
 
 // Sentinel errors for session-related operations.
@@ -29,6 +31,18 @@ type Session struct {
 	// at most once every few minutes (see Service.ValidateSession). The zero
 	// value means "unknown" — callers must fall back to CreatedAt.
 	LastUsedAt time.Time
+
+	ImpersonatingUserID    *string
+	ImpersonationExpiresAt time.Time
+	// ImpersonatedBy is populated at runtime by Service.ValidateSession when
+	// impersonation is active; it holds the acting admin user.
+	ImpersonatedBy *user.User
+}
+
+// IsImpersonating reports whether the session currently has an impersonation
+// target set.
+func (s *Session) IsImpersonating() bool {
+	return s != nil && s.ImpersonatingUserID != nil && *s.ImpersonatingUserID != ""
 }
 
 // lastUsedOrCreated returns LastUsedAt, falling back to CreatedAt for rows
@@ -45,6 +59,7 @@ func (s *Session) lastUsedOrCreated() time.Time {
 type Store interface {
 	Create(ctx context.Context, session *Session) error
 	GetByID(ctx context.Context, id string) (*Session, error)
+	GetByPublicID(ctx context.Context, publicID string) (*Session, error)
 	ListByUser(ctx context.Context, userID string) ([]*Session, error)
 	ListAll(ctx context.Context) ([]*Session, error)
 	Delete(ctx context.Context, id string) error
@@ -58,4 +73,6 @@ type Store interface {
 	// DeleteIdleBefore removes sessions whose last use (falling back to
 	// created_at for pre-migration rows) is before cutoff.
 	DeleteIdleBefore(ctx context.Context, cutoff time.Time) error
+	SetImpersonation(ctx context.Context, sessionID, targetUserID string, expiresAt time.Time) error
+	ClearImpersonation(ctx context.Context, sessionID string) error
 }

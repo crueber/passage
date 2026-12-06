@@ -5,6 +5,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Users — Passage Admin</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/favicon.ico" sizes="32x32">
   <link rel="stylesheet" href="/static/passage.css">
   <link rel="stylesheet" href="/static/themes.css">
   <script src="/static/app.js" defer></script>
@@ -35,7 +37,7 @@
           <th scope="col">Email</th>
           <th scope="col">Name</th>
           <th scope="col">Flags</th>
-          <th scope="col" class="text-right">Actions</th>
+          <th scope="col" class="text-right sm:w-px sm:whitespace-nowrap">Actions</th>
         </tr>
       </thead>
       <tbody>
@@ -53,29 +55,41 @@
               {{if and (not .IsAdmin) .IsActive (not ($.IsLocked .Username)) (not ($.MFAEnabled .ID))}}<span class="text-faint">&mdash;</span>{{end}}
             </div>
           </td>
-          <td data-label="">
-            <div class="flex flex-wrap justify-start gap-1.5 sm:justify-end">
-              {{if $.IsLocked .Username}}
-              <form method="POST" action="/admin/users/{{.ID}}/unlock">
-                {{csrfField $.CSRFToken}}
-                <button type="submit" class="btn btn-outline btn-sm" data-confirm="Unlock this account?">Unlock</button>
-              </form>
-              {{end}}
-              <a class="btn btn-outline btn-sm" href="/admin/users/{{.ID}}/apps">{{template "ic-apps"}}Access</a>
-              <form method="POST" action="/admin/users/{{.ID}}/reset-password">
-                {{csrfField $.CSRFToken}}
-                <button type="submit" class="btn btn-ghost btn-sm">Send reset</button>
-              </form>
-              {{if $.MFAEnabled .ID}}
-              <form method="POST" action="/admin/users/{{.ID}}/reset-mfa">
-                {{csrfField $.CSRFToken}}
-                <button type="submit" class="btn btn-ghost btn-sm" data-confirm="Reset two-factor authentication for this user? Their authenticator and recovery codes will stop working.">Reset MFA</button>
-              </form>
-              {{end}}
-              <form method="POST" action="/admin/users/{{.ID}}/delete">
-                {{csrfField $.CSRFToken}}
-                <button type="submit" class="btn btn-danger btn-sm">Delete</button>
-              </form>
+          <td class="sm:w-px sm:whitespace-nowrap" data-label="">
+            <div class="flex justify-start sm:justify-end">
+              <div class="split-btn" data-split-menu>
+                <a class="btn btn-outline btn-sm split-btn-main" href="/admin/users/{{.ID}}/apps">{{template "ic-apps"}}Access</a>
+                <button type="button" class="btn btn-outline btn-sm split-btn-toggle" data-split-toggle aria-haspopup="menu" aria-expanded="false" aria-label="More actions for {{.Username}}">{{template "ic-chevron-down"}}</button>
+                <div class="action-menu" role="menu" data-split-panel hidden>
+                  {{if $.IsLocked .Username}}
+                  <form method="POST" action="/admin/users/{{.ID}}/unlock">
+                    {{csrfField $.CSRFToken}}
+                    <button type="submit" class="action-menu-item" role="menuitem" data-confirm="Unlock this account?">Unlock</button>
+                  </form>
+                  {{end}}
+                  <form method="POST" action="/admin/users/{{.ID}}/reset-password">
+                    {{csrfField $.CSRFToken}}
+                    <button type="submit" class="action-menu-item" role="menuitem">Send reset</button>
+                  </form>
+                  {{if $.MFAEnabled .ID}}
+                  <form method="POST" action="/admin/users/{{.ID}}/reset-mfa">
+                    {{csrfField $.CSRFToken}}
+                    <button type="submit" class="action-menu-item" role="menuitem" data-confirm="Reset two-factor authentication for this user? Their authenticator and recovery codes will stop working.">Reset MFA</button>
+                  </form>
+                  {{end}}
+                  {{if and (ne .ID $.ActingUserID) (not .IsAdmin) .IsActive}}
+                  <form method="POST" action="/admin/users/{{.ID}}/impersonate">
+                    {{csrfField $.CSRFToken}}
+                    <button type="submit" class="action-menu-item" role="menuitem" data-confirm="Impersonate {{.Username}}? You will browse Passage as this user for up to 30 minutes and admin pages will be locked until you stop.">Become user</button>
+                  </form>
+                  {{end}}
+                  <div class="action-menu-sep" role="separator"></div>
+                  <form method="POST" action="/admin/users/{{.ID}}/delete">
+                    {{csrfField $.CSRFToken}}
+                    <button type="submit" class="action-menu-item action-menu-item-danger" role="menuitem" data-confirm="Delete user {{.Username}}? This cannot be undone.">Delete</button>
+                  </form>
+                </div>
+              </div>
             </div>
           </td>
         </tr>

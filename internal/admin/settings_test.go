@@ -23,7 +23,7 @@ func TestSettings_TabsRenderTheirOwnFields(t *testing.T) {
 	}{
 		{"general", []string{`name="allow_registration"`, `name="session_duration_hours"`, `name="ui_theme"`}},
 		{"signin", []string{`name="login_tagline"`, `name="login_header_phrase"`, `name="login_header_style"`}},
-		{"auth", []string{`name="auth_password_enabled"`, `name="auth_max_login_failures"`, `name="auth_bcrypt_cost"`}},
+		{"auth", []string{`name="auth_password_enabled"`, `name="auth_max_login_failures"`, `name="auth_bcrypt_cost"`, `name="oauth_access_token_ttl_minutes"`}},
 		{"email", []string{`name="smtp_host"`, `name="smtp_port"`, `name="magic_link_ttl_minutes"`}},
 		{"limits", []string{`name="rate_limit_login_requests"`, `name="rate_limit_login_window_minutes"`, `name="rate_limit_setup_requests"`}},
 		{"security", []string{`name="webhook_url"`, `name="metrics_enabled"`, `name="metrics_token"`}},
@@ -118,14 +118,14 @@ func TestSettings_Validation(t *testing.T) {
 		{
 			name: "no auth method left",
 			tab:  "auth",
-			form: url.Values{"auth_max_login_failures": {"5"}, "auth_lockout_minutes": {"15"}, "auth_bcrypt_cost": {"12"}},
+			form: url.Values{"auth_max_login_failures": {"5"}, "auth_lockout_minutes": {"15"}, "auth_bcrypt_cost": {"12"}, "oauth_access_token_ttl_minutes": {"60"}},
 			want: "At least one authentication method must stay enabled.",
 		},
 		{
 			name: "magic link without smtp",
 			tab:  "auth",
 			form: url.Values{"auth_password_enabled": {"on"}, "auth_magic_link_enabled": {"on"},
-				"auth_max_login_failures": {"5"}, "auth_lockout_minutes": {"15"}, "auth_bcrypt_cost": {"12"}},
+				"auth_max_login_failures": {"5"}, "auth_lockout_minutes": {"15"}, "auth_bcrypt_cost": {"12"}, "oauth_access_token_ttl_minutes": {"60"}},
 			want: "Magic link needs an SMTP host",
 		},
 		{
@@ -138,8 +138,15 @@ func TestSettings_Validation(t *testing.T) {
 			name: "bcrypt cost caps at 14",
 			tab:  "auth",
 			form: url.Values{"auth_password_enabled": {"on"}, "auth_max_login_failures": {"5"},
-				"auth_lockout_minutes": {"15"}, "auth_bcrypt_cost": {"20"}},
+				"auth_lockout_minutes": {"15"}, "auth_bcrypt_cost": {"20"}, "oauth_access_token_ttl_minutes": {"60"}},
 			want: "between 10 and 14",
+		},
+		{
+			name: "oauth access token ttl out of range",
+			tab:  "auth",
+			form: url.Values{"auth_password_enabled": {"on"}, "auth_max_login_failures": {"5"},
+				"auth_lockout_minutes": {"15"}, "auth_bcrypt_cost": {"12"}, "oauth_access_token_ttl_minutes": {"2000"}},
+			want: "between 1 and 1440",
 		},
 	}
 
@@ -297,5 +304,35 @@ func TestSettings_ReloadsLiveComponents(t *testing.T) {
 		strings.NewReader(bad.Encode()), "application/x-www-form-urlencoded")
 	if calls != 1 {
 		t.Errorf("reload calls after a rejected save = %d, want 1", calls)
+	}
+}
+
+func TestSettings_OAuthAccessTokenTTL_RoundTrip(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	adminUser := createAdminUser(t, f, "admin", "admin@example.com")
+	token := createSession(t, f, adminUser.ID)
+	router := buildAdminRouter(f)
+
+	form := url.Values{
+		"tab":                            {"auth"},
+		"auth_password_enabled":          {"on"},
+		"auth_passkey_enabled":           {"on"},
+		"auth_max_login_failures":        {"5"},
+		"auth_lockout_minutes":           {"15"},
+		"auth_bcrypt_cost":               {"12"},
+		"oauth_access_token_ttl_minutes": {"120"},
+	}
+	rec := adminRequest(t, router, http.MethodPost, "/admin/settings", token, f.cfg.Session.CookieName,
+		strings.NewReader(form.Encode()), "application/x-www-form-urlencoded")
+	if rec.Code != http.StatusFound {
+		t.Fatalf("status = %d; want 302 (%s)", rec.Code, rec.Body.String())
+	}
+	got, err := f.settings.Get(context.Background(), settings.OAuthAccessTokenTTLMinutes)
+	if err != nil {
+		t.Fatalf("get oauth_access_token_ttl_minutes: %v", err)
+	}
+	if got != "120" {
+		t.Errorf("oauth_access_token_ttl_minutes = %q; want 120", got)
 	}
 }

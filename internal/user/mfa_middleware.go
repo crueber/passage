@@ -57,6 +57,10 @@ func (h *Handler) RequireMFA(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		if h.impersonationReader != nil && h.impersonationReader(r.Context()).Active {
+			next.ServeHTTP(w, r)
+			return
+		}
 
 		if h.MFABlocked(r.Context(), u.ID) {
 			http.Redirect(w, r, "/mfa/setup?required=1", http.StatusFound)

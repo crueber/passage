@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 )
 
@@ -20,6 +21,9 @@ const (
 	AuditActionUserMFAReset         = "user.mfa_reset"
 	AuditActionUserInvite           = "user.invite"
 	AuditActionUserInviteRevoke     = "user.invite_revoke"
+	AuditActionUserInviteAccess     = "user.invite_access"
+	AuditActionUserImpersonateStart = "user.impersonate.start"
+	AuditActionUserImpersonateStop  = "user.impersonate.stop"
 	AuditActionAppCreate            = "app.create"
 	AuditActionAppUpdate            = "app.update"
 	AuditActionAppDelete            = "app.delete"
@@ -46,6 +50,9 @@ const (
 	AuditActionProviderCreate       = "provider.create"
 	AuditActionProviderUpdate       = "provider.update"
 	AuditActionProviderDelete       = "provider.delete"
+	AuditActionWebhookCreate        = "webhook.create"
+	AuditActionWebhookUpdate        = "webhook.update"
+	AuditActionWebhookDelete        = "webhook.delete"
 )
 
 // AuditActions returns every administrative audit action name in display order,
@@ -60,6 +67,9 @@ func AuditActions() []string {
 		AuditActionUserMFAReset,
 		AuditActionUserInvite,
 		AuditActionUserInviteRevoke,
+		AuditActionUserInviteAccess,
+		AuditActionUserImpersonateStart,
+		AuditActionUserImpersonateStop,
 		AuditActionAppCreate,
 		AuditActionAppUpdate,
 		AuditActionAppDelete,
@@ -84,6 +94,9 @@ func AuditActions() []string {
 		AuditActionProviderCreate,
 		AuditActionProviderUpdate,
 		AuditActionProviderDelete,
+		AuditActionWebhookCreate,
+		AuditActionWebhookUpdate,
+		AuditActionWebhookDelete,
 		AuditActionAPITokenCreate,
 		AuditActionAPITokenRevoke,
 	}
@@ -110,8 +123,26 @@ type AuditEvent struct {
 // AuditFilter constrains an audit log List query.
 type AuditFilter struct {
 	Action string
+	Since  time.Time
 	Limit  int
 	Offset int
+}
+
+func (f AuditFilter) predicate() (string, []any) {
+	var conds []string
+	var args []any
+	if f.Action != "" {
+		conds = append(conds, "action = ?")
+		args = append(args, f.Action)
+	}
+	if !f.Since.IsZero() {
+		conds = append(conds, "created_at >= ?")
+		args = append(args, f.Since.UTC().Format("2006-01-02 15:04:05"))
+	}
+	if len(conds) == 0 {
+		return "", args
+	}
+	return " WHERE " + strings.Join(conds, " AND "), args
 }
 
 // auditStore is the persistence interface for audit log events.
@@ -185,26 +216,15 @@ func (s *SQLiteAuditStore) List(ctx context.Context, f AuditFilter) ([]*AuditEve
 	}
 	offset := max(f.Offset, 0)
 
-	var (
-		rows *sql.Rows
-		err  error
-	)
-	if f.Action != "" {
-		const q = `
-			SELECT id, actor_id, actor_name, action, target_type, target_id, target_name, detail, ip_address, created_at
-			FROM audit_log
-			WHERE action = ?
-			ORDER BY created_at DESC, rowid DESC
-			LIMIT ? OFFSET ?`
-		rows, err = s.db.QueryContext(ctx, q, f.Action, limit, offset)
-	} else {
-		const q = `
-			SELECT id, actor_id, actor_name, action, target_type, target_id, target_name, detail, ip_address, created_at
-			FROM audit_log
-			ORDER BY created_at DESC, rowid DESC
-			LIMIT ? OFFSET ?`
-		rows, err = s.db.QueryContext(ctx, q, limit, offset)
-	}
+	where, args := f.predicate()
+	q := `
+		SELECT id, actor_id, actor_name, action, target_type, target_id, target_name, detail, ip_address, created_at
+		FROM audit_log` + where + `
+		ORDER BY created_at DESC, rowid DESC
+		LIMIT ? OFFSET ?`
+	args = append(args, limit, offset)
+
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("audit store list: %w", err)
 	}
@@ -230,14 +250,8 @@ func (s *SQLiteAuditStore) List(ctx context.Context, f AuditFilter) ([]*AuditEve
 
 // Count returns the number of audit events matching the filter, for pagination.
 func (s *SQLiteAuditStore) Count(ctx context.Context, f AuditFilter) (int, error) {
-	var (
-		row *sql.Row
-	)
-	if f.Action != "" {
-		row = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_log WHERE action = ?`, f.Action)
-	} else {
-		row = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_log`)
-	}
+	where, args := f.predicate()
+	row := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_log`+where, args...)
 	var n int
 	if err := row.Scan(&n); err != nil {
 		return 0, fmt.Errorf("audit store count: %w", err)

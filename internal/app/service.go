@@ -161,6 +161,10 @@ func (s *Service) ValidateHostPattern(ctx context.Context, pattern, excludeID st
 
 // Create generates a UUID, sets timestamps, and persists a new app.
 func (s *Service) Create(ctx context.Context, a *App) error {
+	a.BackchannelLogoutURI = strings.TrimSpace(a.BackchannelLogoutURI)
+	if err := ValidateBackchannelLogoutURI(a.BackchannelLogoutURI); err != nil {
+		return fmt.Errorf("app service create: %w", err)
+	}
 	if err := s.store.Create(ctx, a); err != nil {
 		return fmt.Errorf("app service create: %w", err)
 	}
@@ -243,6 +247,10 @@ func (s *Service) ListUserAssignments(ctx context.Context, userID string) (*User
 
 // Update saves changes to an existing app.
 func (s *Service) Update(ctx context.Context, a *App) error {
+	a.BackchannelLogoutURI = strings.TrimSpace(a.BackchannelLogoutURI)
+	if err := ValidateBackchannelLogoutURI(a.BackchannelLogoutURI); err != nil {
+		return fmt.Errorf("app service update: %w", err)
+	}
 	if err := s.store.Update(ctx, a); err != nil {
 		return fmt.Errorf("app service update: %w", err)
 	}
@@ -299,6 +307,26 @@ func (s *Service) ListAppsForUser(ctx context.Context, userID string) ([]*App, e
 		return nil, fmt.Errorf("app service list apps for user: %w", err)
 	}
 	return apps, nil
+}
+
+// ListAppGrantsForUser returns all apps a user has access to along with their
+// app-scoped roles and effective groups.
+func (s *Service) ListAppGrantsForUser(ctx context.Context, userID string) ([]*UserAppGrant, error) {
+	grants, err := s.store.ListAppGrantsForUser(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("app service list app grants for user: %w", err)
+	}
+	return grants, nil
+}
+
+// ListUserGrantsForApp returns all users with access to an app along with their
+// app-scoped roles and effective groups.
+func (s *Service) ListUserGrantsForApp(ctx context.Context, appID string) ([]*AppUserGrant, error) {
+	grants, err := s.store.ListUserGrantsForApp(ctx, appID)
+	if err != nil {
+		return nil, fmt.Errorf("app service list user grants for app: %w", err)
+	}
+	return grants, nil
 }
 
 // GenerateClientCredentials sets a client_id (equal to the app's slug),

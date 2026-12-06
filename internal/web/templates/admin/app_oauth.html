@@ -5,6 +5,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>OAuth — {{.EditApp.Name}} — Passage Admin</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/favicon.ico" sizes="32x32">
   <link rel="stylesheet" href="/static/passage.css">
   <link rel="stylesheet" href="/static/themes.css">
   <script src="/static/app.js" defer></script>
@@ -158,6 +160,29 @@
           absolute URI (for example <span class="td-mono">https://api.example.com</span>)
           and the access token audience becomes the granted one. Blank means
           resource indicators are not accepted.
+        </p>
+      </div>
+
+      <div>
+        <label class="label" for="backchannel_logout_uri">Back-channel logout URI</label>
+        <input class="input font-mono text-xs" type="url" id="backchannel_logout_uri"
+               name="backchannel_logout_uri" autocomplete="off"
+               placeholder="https://app.example.com/oauth/backchannel-logout"
+               value="{{.EditApp.BackchannelLogoutURI}}">
+        <p class="help">
+          Optional OIDC Back-Channel Logout 1.0 endpoint (<span class="td-mono">http</span> or <span class="td-mono">https</span>).
+          Passage POSTs a signed <span class="td-mono">logout_token</span> here when a user&rsquo;s session or app access is revoked.
+        </p>
+      </div>
+
+      <div>
+        <label class="checkbox" for="backchannel_logout_session_required">
+          <input type="checkbox" id="backchannel_logout_session_required" name="backchannel_logout_session_required"
+                 {{if .EditApp.BackchannelLogoutSessionRequired}}checked{{end}}>
+          Require session ID (<span class="td-mono">sid</span>) in logout tokens
+        </label>
+        <p class="help">
+          When checked, Passage includes <span class="td-mono">sid</span> and only notifies sessions that recorded one.
         </p>
       </div>
 

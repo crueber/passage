@@ -39,10 +39,10 @@ func (h *Handler) GetApps(w http.ResponseWriter, r *http.Request) {
 }
 
 // appTabs carries tab-navigation state for app sub-pages (details, OAuth,
-// access, groups, roles, policies).
+// access, groups, roles, policies, webhooks).
 type appTabs struct {
 	App       *app.App
-	ActiveTab string // "details", "oauth", "access", "groups", "roles" or "policies"
+	ActiveTab string // "details", "oauth", "access", "groups", "roles", "policies" or "webhooks"
 }
 
 type appFormData struct {
@@ -52,6 +52,8 @@ type appFormData struct {
 	IsNew           bool
 	NewClientSecret string // non-empty only when just generated or rotated; shown once
 	BaseURL         string // used to render OIDC endpoint hints in the template
+	Groups          []*app.Group
+	Roles           []*app.Role
 }
 
 // GetNewApp renders the new app form.
@@ -221,6 +223,23 @@ func (h *Handler) GetAppOAuth(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// loadAppGroupsAndRoles loads the groups and roles configured for an app so
+// the policy form can offer autocomplete suggestions. Errors are logged and
+// fall back to nil slices so the form still renders with free-text inputs.
+func (h *Handler) loadAppGroupsAndRoles(ctx context.Context, appID string) ([]*app.Group, []*app.Role) {
+	groups, err := h.apps.ListGroupsByApp(ctx, appID)
+	if err != nil {
+		h.logger.Warn("admin: list app groups for policy form", "app_id", appID, "error", err)
+		groups = nil
+	}
+	roles, err := h.apps.ListRolesByApp(ctx, appID)
+	if err != nil {
+		h.logger.Warn("admin: list app roles for policy form", "app_id", appID, "error", err)
+		roles = nil
+	}
+	return groups, roles
+}
+
 // GetAppPolicies renders the optional access-policy tab.
 func (h *Handler) GetAppPolicies(w http.ResponseWriter, r *http.Request) {
 	a, ok := h.getAppForAdmin(w, r, "policies tab")
@@ -228,11 +247,14 @@ func (h *Handler) GetAppPolicies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	groups, roles := h.loadAppGroupsAndRoles(r.Context(), a.ID)
 	h.render(w, r, "admin-app-policies", appFormData{
 		basePage: h.baseQueryFlash(r, "apps"),
 		appTabs:  appTabs{App: a, ActiveTab: "policies"},
 		EditApp:  a,
 		IsNew:    false,
+		Groups:   groups,
+		Roles:    roles,
 	})
 }
 
@@ -251,25 +273,27 @@ func (h *Handler) PostAppPolicies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	applyAppPolicy(r, a)
-	if err := policy.Validate(a.Policy()); err != nil {
+	renderErr := func(msg string) {
+		groups, roles := h.loadAppGroupsAndRoles(r.Context(), a.ID)
 		h.render(w, r, "admin-app-policies", appFormData{
-			basePage: h.baseFlash(r, "apps", &Flash{Type: "error", Message: policyFlashMessage(err)}),
+			basePage: h.baseFlash(r, "apps", &Flash{Type: "error", Message: msg}),
 			appTabs:  appTabs{App: a, ActiveTab: "policies"},
 			EditApp:  a,
 			IsNew:    false,
+			Groups:   groups,
+			Roles:    roles,
 		})
+	}
+
+	applyAppPolicy(r, a)
+	if err := policy.Validate(a.Policy()); err != nil {
+		renderErr(policyFlashMessage(err))
 		return
 	}
 
 	if err := h.apps.Update(r.Context(), a); err != nil {
 		h.logger.Error("admin: update app policies", "id", id, "error", err)
-		h.render(w, r, "admin-app-policies", appFormData{
-			basePage: h.baseFlash(r, "apps", &Flash{Type: "error", Message: "Failed to save policies."}),
-			appTabs:  appTabs{App: a, ActiveTab: "policies"},
-			EditApp:  a,
-			IsNew:    false,
-		})
+		renderErr("Failed to save policies.")
 		return
 	}
 
@@ -325,6 +349,14 @@ func (h *Handler) PostAppOAuthSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.SessionDurationHours = duration
+
+	bclURI := strings.TrimSpace(r.FormValue("backchannel_logout_uri"))
+	a.BackchannelLogoutURI = bclURI
+	a.BackchannelLogoutSessionRequired = r.FormValue("backchannel_logout_session_required") == "on"
+	if err := app.ValidateBackchannelLogoutURI(bclURI); err != nil {
+		renderErr(err.Error())
+		return
+	}
 
 	if err := h.apps.Update(r.Context(), a); err != nil {
 		h.logger.Error("admin: update app oauth settings", "id", id, "error", err)

@@ -43,7 +43,7 @@ func TestService_ExchangeCode_RechecksAccessPolicy(t *testing.T) {
 	ctx := context.Background()
 	stack, testUser := policyGrantStack(t, clientID, plainSecret, redirectURI)
 
-	code, err := stack.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "10.0.0.5")
+	code, err := stack.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "10.0.0.5", "", "")
 	if err != nil {
 		t.Fatalf("Authorize: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestService_RefreshTokens_RechecksAccessPolicy(t *testing.T) {
 	ctx := context.Background()
 	stack, testUser := policyGrantStack(t, clientID, plainSecret, redirectURI)
 
-	code, err := stack.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "10.0.0.5")
+	code, err := stack.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now(), testUser.ID, "10.0.0.5", "", "")
 	if err != nil {
 		t.Fatalf("Authorize: %v", err)
 	}

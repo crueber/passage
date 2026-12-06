@@ -5,8 +5,11 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{{if .IsNew}}New User{{else}}Edit User{{end}} — Passage Admin</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/favicon.ico" sizes="32x32">
   <link rel="stylesheet" href="/static/passage.css">
   <link rel="stylesheet" href="/static/themes.css">
+  <script src="/static/app.js" defer></script>
 </head>
 <body>
 {{template "admin-header" .}}
@@ -89,6 +92,18 @@
         <p class="mt-1 text-sm text-muted">Choose which apps this user can reach.</p>
         <a class="btn btn-outline btn-sm mt-3" href="/admin/users/{{.EditUser.ID}}/apps">{{template "ic-apps"}}Manage App Access</a>
       </section>
+
+      {{if and .EditUser (ne .EditUser.ID $.ActingUserID) (not .EditUser.IsAdmin) .EditUser.IsActive}}
+      <section class="card p-5">
+        <h2 class="font-semibold text-ink">Impersonation</h2>
+        <p class="mt-1 text-sm text-muted">Temporarily sign in as this user to troubleshoot their access and dashboard view.</p>
+        <form method="POST" action="/admin/users/{{.EditUser.ID}}/impersonate" class="mt-3">
+          {{csrfField $.CSRFToken}}
+          <button type="submit" class="btn btn-outline btn-sm"
+                  data-confirm="Impersonate {{.EditUser.Username}}? You will browse Passage as this user for up to 30 minutes and admin pages will be locked until you stop.">Become user</button>
+        </form>
+      </section>
+      {{end}}
 
       <section class="card border-danger/30 p-5">
         <h2 class="font-semibold text-ink">Sessions</h2>

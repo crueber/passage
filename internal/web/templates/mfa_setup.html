@@ -5,6 +5,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Set up two-factor authentication — Passage</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/favicon.ico" sizes="32x32">
   <link rel="stylesheet" href="/static/passage.css">
   <link rel="stylesheet" href="/static/themes.css">
   <script src="/static/app.js" defer></script>
@@ -21,6 +23,11 @@
       </div>
     </div>
     {{template "flash" .}}
+    {{if .Impersonation.Active}}
+    <div role="status" class="note note-warn mb-5">
+      Two-factor authentication changes are disabled while impersonating a user.
+    </div>
+    {{end}}
 
     {{if .Required}}
     <div class="note note-warn mb-5" role="status">
@@ -87,7 +94,7 @@
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
-          <button type="submit" class="btn btn-primary">Enable two-factor</button>
+          <button type="submit" class="btn btn-primary"{{if .Impersonation.Active}} disabled{{end}}>Enable two-factor</button>
           <a class="btn btn-ghost" href="/passkeys?tab=mfa">Cancel</a>
         </div>
       </form>

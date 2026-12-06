@@ -2,11 +2,13 @@ package adminapi_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -23,29 +25,56 @@ import (
 
 // ─── fixture ─────────────────────────────────────────────────────────────────
 
-// auditFake is an in-memory auditSource. It records the requested window so the
-// page/limit handling can be asserted.
+// auditFake is an in-memory auditSource. It records the requested filter so
+// pagination and filter forwarding can be asserted.
 type auditFake struct {
-	records []adminapi.AuditRecord
-	lastLim int
-	lastOff int
+	records    []adminapi.AuditRecord
+	lastFilter adminapi.AuditFilter
 }
 
-func (f *auditFake) ListAudit(_ context.Context, limit, offset int) ([]adminapi.AuditRecord, error) {
-	f.lastLim = limit
-	f.lastOff = offset
-	if offset >= len(f.records) {
+func (f *auditFake) ListAudit(_ context.Context, filter adminapi.AuditFilter) ([]adminapi.AuditRecord, error) {
+	f.lastFilter = filter
+
+	matched := make([]adminapi.AuditRecord, 0, len(f.records))
+	for _, r := range f.records {
+		if filter.Action != "" && r.Action != filter.Action {
+			continue
+		}
+		if !filter.Since.IsZero() && r.CreatedAt.Before(filter.Since) {
+			continue
+		}
+		matched = append(matched, r)
+	}
+
+	if filter.Offset >= len(matched) {
 		return nil, nil
 	}
-	end := offset + limit
-	if end > len(f.records) {
-		end = len(f.records)
+	end := filter.Offset + filter.Limit
+	if end > len(matched) {
+		end = len(matched)
 	}
-	return f.records[offset:end], nil
+	return matched[filter.Offset:end], nil
+}
+
+// accessFake is an in-memory accessSource for testing /apps/{id}/users and
+// /users/{id}/apps.
+type accessFake struct {
+	appUsers map[string][]adminapi.AppUserAccess
+	userApps map[string][]adminapi.UserAppAccess
+}
+
+func (f *accessFake) ListAppUsers(_ context.Context, appID string) ([]adminapi.AppUserAccess, error) {
+	return f.appUsers[appID], nil
+}
+
+func (f *accessFake) ListUserApps(_ context.Context, userID string) ([]adminapi.UserAppAccess, error) {
+	return f.userApps[userID], nil
 }
 
 type fixture struct {
+	db         *sql.DB
 	router     http.Handler
+	handler    *adminapi.Handler
 	tokens     *adminapi.Service
 	users      *user.SQLiteStore
 	apps       *app.SQLiteStore
@@ -136,7 +165,9 @@ func newFixture(t *testing.T) *fixture {
 	}
 
 	return &fixture{
+		db:         database,
 		router:     router,
+		handler:    handler,
 		tokens:     tokens,
 		users:      userStore,
 		apps:       appStore,
@@ -351,6 +382,101 @@ func TestHandler_Users(t *testing.T) {
 	}
 }
 
+func TestHandler_UsersUpdatedSince(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+
+	bob := &user.User{
+		Username:     "bob",
+		Email:        "bob@example.com",
+		Name:         "Bob Example",
+		PasswordHash: "$2a$10$bcrypt-hash-that-must-never-leak",
+		IsActive:     true,
+		Roles:        "[]",
+	}
+	if err := f.users.Create(ctx, bob); err != nil {
+		t.Fatalf("seed bob: %v", err)
+	}
+
+	tOld := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	tNew := time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC)
+	if _, err := f.db.ExecContext(ctx, `UPDATE users SET updated_at = ? WHERE id = ?`, tOld, f.user.ID); err != nil {
+		t.Fatalf("set alice updated_at: %v", err)
+	}
+	if _, err := f.db.ExecContext(ctx, `UPDATE users SET updated_at = ? WHERE id = ?`, tNew, bob.ID); err != nil {
+		t.Fatalf("set bob updated_at: %v", err)
+	}
+
+	tests := []struct {
+		name      string
+		query     string
+		wantCode  int
+		wantUsers []string
+		wantErr   string
+	}{
+		{
+			name:      "filters out users updated before timestamp",
+			query:     "?updated_since=" + url.QueryEscape("2026-01-01T12:00:00Z"),
+			wantCode:  http.StatusOK,
+			wantUsers: []string{"bob"},
+		},
+		{
+			name:      "boundary is inclusive",
+			query:     "?updated_since=" + url.QueryEscape(tNew.Format(time.RFC3339)),
+			wantCode:  http.StatusOK,
+			wantUsers: []string{"bob"},
+		},
+		{
+			name:      "accepts RFC3339Nano",
+			query:     "?updated_since=" + url.QueryEscape("2026-01-01T10:00:00.000000001Z"),
+			wantCode:  http.StatusOK,
+			wantUsers: []string{"bob"},
+		},
+		{
+			name:      "no matches returns empty array",
+			query:     "?updated_since=" + url.QueryEscape("2026-01-03T00:00:00Z"),
+			wantCode:  http.StatusOK,
+			wantUsers: []string{},
+		},
+		{
+			name:     "invalid timestamp returns 400",
+			query:    "?updated_since=not-a-timestamp",
+			wantCode: http.StatusBadRequest,
+			wantErr:  "invalid updated_since timestamp",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := f.get(t, "/api/v1/users"+tc.query)
+			if rec.Code != tc.wantCode {
+				t.Fatalf("status = %d, want %d; body: %s", rec.Code, tc.wantCode, rec.Body.String())
+			}
+			if tc.wantErr != "" {
+				gotErr := decode[map[string]string](t, rec)["error"]
+				if gotErr != tc.wantErr {
+					t.Errorf("error = %q, want %q", gotErr, tc.wantErr)
+				}
+				return
+			}
+			body := decode[usersBody](t, rec)
+			if len(body.Users) != len(tc.wantUsers) {
+				t.Fatalf("users = %d, want %d (%v)", len(body.Users), len(tc.wantUsers), body.Users)
+			}
+			for i, wantUsername := range tc.wantUsers {
+				if body.Users[i].Username != wantUsername {
+					t.Errorf("users[%d].username = %q, want %q", i, body.Users[i].Username, wantUsername)
+				}
+			}
+			if len(tc.wantUsers) == 0 && strings.Contains(rec.Body.String(), `"users":null`) {
+				t.Errorf("empty users should serialize as [], got %s", rec.Body.String())
+			}
+			assertNoSecrets(t, rec.Body.String())
+		})
+	}
+}
+
 // ─── apps ────────────────────────────────────────────────────────────────────
 
 type appBody struct {
@@ -414,18 +540,199 @@ func TestHandler_Apps(t *testing.T) {
 	}
 }
 
+// ─── app/user access ─────────────────────────────────────────────────────────
+
+type appUserBody struct {
+	userBody
+	Roles  []string `json:"roles"`
+	Groups []string `json:"groups"`
+}
+
+type appUsersBody struct {
+	AppID string        `json:"app_id"`
+	Users []appUserBody `json:"users"`
+}
+
+type userAppBody struct {
+	appBody
+	Roles  []string `json:"roles"`
+	Groups []string `json:"groups"`
+}
+
+type userAppsBody struct {
+	UserID string        `json:"user_id"`
+	Apps   []userAppBody `json:"apps"`
+}
+
+func TestHandler_AppUsers(t *testing.T) {
+	t.Parallel()
+
+	t.Run("missing app returns 404", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+
+		rec := f.get(t, "/api/v1/apps/does-not-exist/users")
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("status = %d, want 404; body: %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("nil access source returns empty list", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+
+		rec := f.get(t, "/api/v1/apps/"+f.app.ID+"/users")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), `"users":null`) {
+			t.Fatalf("users must serialize as [], got %s", rec.Body.String())
+		}
+		body := decode[appUsersBody](t, rec)
+		if body.AppID != f.app.ID {
+			t.Errorf("app_id = %q, want %q", body.AppID, f.app.ID)
+		}
+		if len(body.Users) != 0 {
+			t.Errorf("users = %d, want 0", len(body.Users))
+		}
+	})
+
+	t.Run("wired access source returns users with roles and groups", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.handler.SetAccessSource(&accessFake{
+			appUsers: map[string][]adminapi.AppUserAccess{
+				f.app.ID: {
+					{
+						User:   f.user,
+						Roles:  []string{"editor"},
+						Groups: nil, // verify nil serializes as []
+					},
+				},
+			},
+		})
+
+		rec := f.get(t, "/api/v1/apps/"+f.app.ID+"/users")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
+		}
+		raw := rec.Body.String()
+		assertNoSecrets(t, raw)
+		if strings.Contains(raw, `"groups":null`) {
+			t.Errorf("empty groups must serialize as [], got %s", raw)
+		}
+
+		body := decode[appUsersBody](t, rec)
+		if body.AppID != f.app.ID {
+			t.Errorf("app_id = %q, want %q", body.AppID, f.app.ID)
+		}
+		if len(body.Users) != 1 {
+			t.Fatalf("users = %d, want 1", len(body.Users))
+		}
+		got := body.Users[0]
+		if got.ID != f.user.ID || got.Username != "alice" || got.Email != "alice@example.com" {
+			t.Errorf("user fields = %+v", got)
+		}
+		if len(got.Roles) != 1 || got.Roles[0] != "editor" {
+			t.Errorf("roles = %v, want [editor]", got.Roles)
+		}
+		if len(got.Groups) != 0 {
+			t.Errorf("groups = %v, want []", got.Groups)
+		}
+	})
+}
+
+func TestHandler_UserApps(t *testing.T) {
+	t.Parallel()
+
+	t.Run("missing user returns 404", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+
+		rec := f.get(t, "/api/v1/users/does-not-exist/apps")
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("status = %d, want 404; body: %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("nil access source returns empty list", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+
+		rec := f.get(t, "/api/v1/users/"+f.user.ID+"/apps")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), `"apps":null`) {
+			t.Fatalf("apps must serialize as [], got %s", rec.Body.String())
+		}
+		body := decode[userAppsBody](t, rec)
+		if body.UserID != f.user.ID {
+			t.Errorf("user_id = %q, want %q", body.UserID, f.user.ID)
+		}
+		if len(body.Apps) != 0 {
+			t.Errorf("apps = %d, want 0", len(body.Apps))
+		}
+	})
+
+	t.Run("wired access source returns apps with roles and groups", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.handler.SetAccessSource(&accessFake{
+			userApps: map[string][]adminapi.UserAppAccess{
+				f.user.ID: {
+					{
+						App:    f.app,
+						Roles:  nil, // verify nil serializes as []
+						Groups: []string{"ops"},
+					},
+				},
+			},
+		})
+
+		rec := f.get(t, "/api/v1/users/"+f.user.ID+"/apps")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
+		}
+		raw := rec.Body.String()
+		assertNoSecrets(t, raw)
+		if strings.Contains(raw, `"roles":null`) {
+			t.Errorf("empty roles must serialize as [], got %s", raw)
+		}
+
+		body := decode[userAppsBody](t, rec)
+		if body.UserID != f.user.ID {
+			t.Errorf("user_id = %q, want %q", body.UserID, f.user.ID)
+		}
+		if len(body.Apps) != 1 {
+			t.Fatalf("apps = %d, want 1", len(body.Apps))
+		}
+		got := body.Apps[0]
+		if got.ID != f.app.ID || got.Slug != "grafana" || got.ClientID != "public-client-id" {
+			t.Errorf("app fields = %+v", got)
+		}
+		if len(got.Roles) != 0 {
+			t.Errorf("roles = %v, want []", got.Roles)
+		}
+		if len(got.Groups) != 1 || got.Groups[0] != "ops" {
+			t.Errorf("groups = %v, want [ops]", got.Groups)
+		}
+	})
+}
+
 // ─── sessions ────────────────────────────────────────────────────────────────
 
 type sessionBody struct {
-	PublicID   string  `json:"public_id"`
-	UserID     string  `json:"user_id"`
-	Username   string  `json:"username"`
-	AppID      *string `json:"app_id"`
-	IPAddress  string  `json:"ip_address"`
-	UserAgent  string  `json:"user_agent"`
-	CreatedAt  string  `json:"created_at"`
-	LastUsedAt *string `json:"last_used_at"`
-	ExpiresAt  string  `json:"expires_at"`
+	PublicID            string  `json:"public_id"`
+	UserID              string  `json:"user_id"`
+	Username            string  `json:"username"`
+	AppID               *string `json:"app_id"`
+	ImpersonatingUserID *string `json:"impersonating_user_id"`
+	IPAddress           string  `json:"ip_address"`
+	UserAgent           string  `json:"user_agent"`
+	CreatedAt           string  `json:"created_at"`
+	LastUsedAt          *string `json:"last_used_at"`
+	ExpiresAt           string  `json:"expires_at"`
 }
 
 type sessionsBody struct {
@@ -450,13 +757,39 @@ func TestHandler_Sessions(t *testing.T) {
 		t.Fatalf("seed app session: %v", err)
 	}
 
+	// A third, impersonating session proves impersonating_user_id is emitted when set.
+	target := &user.User{
+		Username: "bob",
+		Email:    "bob@example.com",
+		Name:     "Bob Target",
+		IsActive: true,
+		Roles:    "[]",
+	}
+	if err := f.users.Create(context.Background(), target); err != nil {
+		t.Fatalf("seed target user: %v", err)
+	}
+	impSession := &session.Session{
+		ID:        "imp-session-bearer-token",
+		UserID:    f.user.ID,
+		IPAddress: "192.0.2.12",
+		UserAgent: "Agent/3",
+		CreatedAt: time.Now().UTC().Add(-time.Minute),
+		ExpiresAt: time.Now().UTC().Add(time.Hour),
+	}
+	if err := f.sessions.Create(context.Background(), impSession); err != nil {
+		t.Fatalf("seed imp session: %v", err)
+	}
+	if err := f.sessions.SetImpersonation(context.Background(), impSession.ID, target.ID, time.Now().UTC().Add(15*time.Minute)); err != nil {
+		t.Fatalf("set impersonation: %v", err)
+	}
+
 	rec := f.get(t, "/api/v1/sessions")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
 	}
 	body := decode[sessionsBody](t, rec)
-	if len(body.Sessions) != 2 {
-		t.Fatalf("sessions = %d, want 2", len(body.Sessions))
+	if len(body.Sessions) != 3 {
+		t.Fatalf("sessions = %d, want 3", len(body.Sessions))
 	}
 
 	byUser := make(map[string]sessionBody)
@@ -477,6 +810,9 @@ func TestHandler_Sessions(t *testing.T) {
 	if global.AppID != nil {
 		t.Errorf("app_id = %v, want null for a global session", *global.AppID)
 	}
+	if global.ImpersonatingUserID != nil {
+		t.Errorf("impersonating_user_id = %v, want null for a non-impersonating session", *global.ImpersonatingUserID)
+	}
 	if global.ExpiresAt == "" || global.CreatedAt == "" {
 		t.Error("session timestamps are missing")
 	}
@@ -489,10 +825,18 @@ func TestHandler_Sessions(t *testing.T) {
 		t.Errorf("app_id = %v, want %q", scoped.AppID, f.app.ID)
 	}
 
+	imp, ok := byUser["192.0.2.12"]
+	if !ok {
+		t.Fatal("impersonating session missing from the response")
+	}
+	if imp.ImpersonatingUserID == nil || *imp.ImpersonatingUserID != target.ID {
+		t.Errorf("impersonating_user_id = %v, want %q", imp.ImpersonatingUserID, target.ID)
+	}
+
 	raw := rec.Body.String()
 	assertNoSecrets(t, raw)
 	// The session ID is a bearer token and must never be serialised.
-	for _, id := range []string{f.session.ID, appSession.ID} {
+	for _, id := range []string{f.session.ID, appSession.ID, impSession.ID} {
 		if strings.Contains(raw, id) {
 			t.Errorf("response contains a raw session ID %q", id)
 		}
@@ -558,8 +902,8 @@ func TestHandler_Audit(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200", rec.Code)
 		}
-		if f.audit.lastLim != 1 || f.audit.lastOff != 1 {
-			t.Errorf("adapter saw limit/offset %d/%d, want 1/1", f.audit.lastLim, f.audit.lastOff)
+		if f.audit.lastFilter.Limit != 1 || f.audit.lastFilter.Offset != 1 {
+			t.Errorf("adapter saw limit/offset %d/%d, want 1/1", f.audit.lastFilter.Limit, f.audit.lastFilter.Offset)
 		}
 		body := decode[auditBody](t, rec)
 		if body.Page != 2 || body.Limit != 1 {
@@ -586,8 +930,51 @@ func TestHandler_Audit(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200", rec.Code)
 		}
-		if f.audit.lastLim != 500 {
-			t.Errorf("limit passed to the store = %d, want the 500 cap", f.audit.lastLim)
+		if f.audit.lastFilter.Limit != 500 {
+			t.Errorf("limit passed to the store = %d, want the 500 cap", f.audit.lastFilter.Limit)
+		}
+	})
+
+	t.Run("action and since filters", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+
+		t1 := time.Date(2026, 2, 1, 10, 0, 0, 0, time.UTC)
+		t2 := time.Date(2026, 2, 2, 10, 0, 0, 0, time.UTC)
+		f.audit.records = []adminapi.AuditRecord{
+			{ID: "a1", Action: "user.create", CreatedAt: t1},
+			{ID: "a2", Action: "app.create", CreatedAt: t2},
+			{ID: "a3", Action: "user.create", CreatedAt: t2},
+		}
+
+		since := "2026-02-02T00:00:00Z"
+		rec := f.get(t, "/api/v1/audit?action=user.create&since="+url.QueryEscape(since))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
+		}
+		if f.audit.lastFilter.Action != "user.create" {
+			t.Errorf("filter.Action = %q, want user.create", f.audit.lastFilter.Action)
+		}
+		wantSince, _ := time.Parse(time.RFC3339, since)
+		if !f.audit.lastFilter.Since.Equal(wantSince) {
+			t.Errorf("filter.Since = %v, want %v", f.audit.lastFilter.Since, wantSince)
+		}
+		body := decode[auditBody](t, rec)
+		if len(body.Events) != 1 || body.Events[0].ID != "a3" {
+			t.Errorf("events = %+v, want [a3]", body.Events)
+		}
+	})
+
+	t.Run("invalid since timestamp returns 400", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+
+		rec := f.get(t, "/api/v1/audit?since=yesterday")
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400; body: %s", rec.Code, rec.Body.String())
+		}
+		if got := decode[map[string]string](t, rec)["error"]; got != "invalid since timestamp" {
+			t.Errorf("error = %q, want %q", got, "invalid since timestamp")
 		}
 	})
 }

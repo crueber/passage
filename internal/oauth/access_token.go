@@ -84,10 +84,14 @@ func (s *Service) parseAccessToken(raw string) (*accessClaims, error) {
 // JWKS. The audience is the granted resource, or the client id when the client
 // did not request one. The returned Token carries the same metadata an opaque
 // token row would, so callers can treat both shapes alike.
-func (s *Service) buildAccessToken(u *user.User, a *app.App, scope, resource string) (string, *Token, error) {
+func (s *Service) buildAccessToken(ctx context.Context, u *user.User, a *app.App, scope, resource, impersonatedBy string, ttl time.Duration) (string, *Token, error) {
 	audience := strings.TrimSpace(resource)
 	if audience == "" {
 		audience = a.ClientID
+	}
+
+	if ttl <= 0 {
+		ttl = s.accessTokenDuration(ctx)
 	}
 
 	jti, err := generateToken()
@@ -96,7 +100,7 @@ func (s *Service) buildAccessToken(u *user.User, a *app.App, scope, resource str
 	}
 
 	now := time.Now().UTC()
-	expiresAt := now.Add(accessTokenTTL)
+	expiresAt := now.Add(ttl)
 	claims := jwtlib.MapClaims{
 		"iss":       s.baseURL,
 		"sub":       u.ID,
@@ -106,6 +110,9 @@ func (s *Service) buildAccessToken(u *user.User, a *app.App, scope, resource str
 		"jti":       jti,
 		"scope":     scope,
 		"client_id": a.ClientID,
+	}
+	if impersonatedBy != "" {
+		claims["act"] = map[string]string{"sub": impersonatedBy}
 	}
 
 	key, err := s.CurrentSigningKey()
@@ -173,6 +180,16 @@ func (s *Service) validateJWTAccessToken(ctx context.Context, raw string) (*user
 		}
 		return nil, nil, fmt.Errorf("oauth validate access token: get app: %w", err)
 	}
+	if !a.IsActive {
+		return nil, nil, fmt.Errorf("oauth validate access token: app inactive: %w", ErrAccessRevoked)
+	}
+	hasAccess, err := s.apps.HasAccess(ctx, u.ID, a.ID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("oauth validate access token: check access: %w", err)
+	}
+	if !hasAccess {
+		return nil, nil, ErrAccessRevoked
+	}
 
 	issuedAt := claims.ExpiresAt.Time
 	if claims.IssuedAt != nil {
@@ -211,6 +228,10 @@ func (s *Service) introspectJWTAccessToken(ctx context.Context, client *app.App,
 		return nil, nil
 	}
 
+	if !client.IsActive {
+		return nil, nil
+	}
+
 	u, err := s.users.GetByID(ctx, claims.Subject)
 	if err != nil {
 		if errors.Is(err, user.ErrNotFound) {
@@ -219,6 +240,13 @@ func (s *Service) introspectJWTAccessToken(ctx context.Context, client *app.App,
 		return nil, fmt.Errorf("oauth introspect: get user: %w", err)
 	}
 	if !u.IsActive {
+		return nil, nil
+	}
+	hasAccess, err := s.apps.HasAccess(ctx, u.ID, client.ID)
+	if err != nil {
+		return nil, fmt.Errorf("oauth introspect: check access: %w", err)
+	}
+	if !hasAccess {
 		return nil, nil
 	}
 
@@ -242,7 +270,7 @@ func (s *Service) revokeJWTAccessToken(ctx context.Context, client *app.App, raw
 		return nil
 	}
 
-	expiresAt := time.Now().UTC().Add(accessTokenTTL)
+	expiresAt := time.Now().UTC().Add(s.accessTokenDuration(ctx))
 	if claims.ExpiresAt != nil {
 		expiresAt = claims.ExpiresAt.Time.UTC()
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -321,4 +322,142 @@ func TestAdminApps_EditForm_RendersPolicy(t *testing.T) {
 	if !strings.Contains(body, "This page is optional") {
 		t.Error("edit form is missing the optional-policy explanation")
 	}
+}
+
+func assertPolicyCSP(t *testing.T, page, body string) {
+	t.Helper()
+	scriptRe := regexp.MustCompile(`(?i)<script\b[^>]*>`)
+	for _, tag := range scriptRe.FindAllString(body, -1) {
+		if !strings.Contains(strings.ToLower(tag), "src=") {
+			t.Errorf("%s: inline script violates CSP: %s", page, tag)
+		}
+	}
+	if m := regexp.MustCompile(`(?i)\son[a-z]+\s*=`).FindString(body); m != "" {
+		t.Errorf("%s: inline event handler violates CSP: %q", page, m)
+	}
+	if m := regexp.MustCompile(`(?i)\sstyle\s*=`).FindString(body); m != "" {
+		t.Errorf("%s: inline style violates CSP: %q", page, m)
+	}
+}
+
+func TestAdminApps_PolicyAutocomplete(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	adminUser := createAdminUser(t, f, "admin", "admin@example.com")
+	token := createSession(t, f, adminUser.ID)
+	router := buildAdminRouter(f)
+	ctx := context.Background()
+
+	targetApp := createNamedTestApp(t, f, "policy-target")
+	otherApp := createNamedTestApp(t, f, "policy-other")
+	emptyApp := createNamedTestApp(t, f, "policy-no-defs")
+
+	if err := f.appSvc.CreateGroup(ctx, &app.Group{AppID: targetApp.ID, Name: "platform", Description: "Platform engineers"}); err != nil {
+		t.Fatalf("create target group 1: %v", err)
+	}
+	if err := f.appSvc.CreateGroup(ctx, &app.Group{AppID: targetApp.ID, Name: "viewers"}); err != nil {
+		t.Fatalf("create target group 2: %v", err)
+	}
+	if err := f.appSvc.CreateRole(ctx, &app.Role{AppID: targetApp.ID, Name: "ops", Description: "Operations role"}); err != nil {
+		t.Fatalf("create target role: %v", err)
+	}
+
+	// Groups and roles belonging to another app must never leak into targetApp's comboboxes.
+	if err := f.appSvc.CreateGroup(ctx, &app.Group{AppID: otherApp.ID, Name: "other-app-group", Description: "Other group"}); err != nil {
+		t.Fatalf("create other group: %v", err)
+	}
+	if err := f.appSvc.CreateRole(ctx, &app.Role{AppID: otherApp.ID, Name: "other-app-role", Description: "Other role"}); err != nil {
+		t.Fatalf("create other role: %v", err)
+	}
+
+	t.Run("GET renders only target app groups and roles with combobox markup", func(t *testing.T) {
+		rec := adminRequest(t, router, http.MethodGet, "/admin/apps/"+targetApp.ID+"/policies", token, f.cfg.Session.CookieName, nil, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET policies status = %d, want 200", rec.Code)
+		}
+		body := rec.Body.String()
+
+		for _, want := range []string{
+			`<script src="/static/app.js" defer></script>`,
+			`id="required_group_list" role="listbox" data-combobox-list hidden`,
+			`id="required_role_list" role="listbox" data-combobox-list hidden`,
+			`aria-controls="required_group_list" data-combobox-input`,
+			`aria-controls="required_role_list" data-combobox-input`,
+			`aria-label="Show groups for ` + targetApp.Name + `"`,
+			`aria-label="Show roles for ` + targetApp.Name + `"`,
+			`data-combobox-option data-value="platform"`,
+			`Platform engineers`,
+			`data-combobox-option data-value="viewers"`,
+			`data-combobox-option data-value="ops"`,
+			`Operations role`,
+			`No matching groups`,
+			`No matching roles`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("GET policies missing %q", want)
+			}
+		}
+
+		for _, forbidden := range []string{"other-app-group", "Other group", "other-app-role", "Other role"} {
+			if strings.Contains(body, forbidden) {
+				t.Errorf("GET policies leaked other app's item %q", forbidden)
+			}
+		}
+
+		assertPolicyCSP(t, "/admin/apps/"+targetApp.ID+"/policies", body)
+	})
+
+	t.Run("POST validation error re-render keeps combobox options", func(t *testing.T) {
+		form := policyForm(map[string]string{
+			"required_group": "custom-unlisted-group",
+			"required_role":  "ops",
+			"allowed_cidrs":  "not-a-cidr",
+		})
+		rec := adminRequest(t, router, http.MethodPost, "/admin/apps/"+targetApp.ID+"/policies", token, f.cfg.Session.CookieName,
+			strings.NewReader(form.Encode()), "application/x-www-form-urlencoded")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST invalid policy status = %d, want 200", rec.Code)
+		}
+		body := rec.Body.String()
+
+		for _, want := range []string{
+			`Access policy:`,
+			`value="custom-unlisted-group"`,
+			`id="required_group_list"`,
+			`data-combobox-option data-value="platform"`,
+			`id="required_role_list"`,
+			`data-combobox-option data-value="ops"`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("validation re-render missing %q", want)
+			}
+		}
+		if strings.Contains(body, "other-app-group") || strings.Contains(body, "other-app-role") {
+			t.Errorf("validation re-render leaked other app's groups/roles")
+		}
+		assertPolicyCSP(t, "POST /admin/apps/"+targetApp.ID+"/policies", body)
+	})
+
+	t.Run("app with no groups or roles omits combobox controls", func(t *testing.T) {
+		rec := adminRequest(t, router, http.MethodGet, "/admin/apps/"+emptyApp.ID+"/policies", token, f.cfg.Session.CookieName, nil, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET empty app policies status = %d, want 200", rec.Code)
+		}
+		body := rec.Body.String()
+
+		if !strings.Contains(body, `<script src="/static/app.js" defer></script>`) {
+			t.Error("empty app policies missing /static/app.js")
+		}
+		for _, want := range []string{`id="required_group"`, `id="required_role"`} {
+			if !strings.Contains(body, want) {
+				t.Errorf("empty app policies missing %s", want)
+			}
+		}
+		for _, forbidden := range []string{`data-combobox-list`, `data-combobox-toggle`} {
+			if strings.Contains(body, forbidden) {
+				t.Errorf("empty app policies should omit %s", forbidden)
+			}
+		}
+		assertPolicyCSP(t, "/admin/apps/"+emptyApp.ID+"/policies", body)
+	})
 }

@@ -112,6 +112,15 @@ func (i *Invitation) Pending() bool {
 	return i != nil && i.AcceptedAt == nil && time.Now().UTC().Before(i.ExpiresAt)
 }
 
+// InvitationAccess is the access an invitation grants on acceptance: one app
+// plus the groups and roles staged for that user within it. Group and role ids
+// are scoped to AppID; a mismatched pair is refused when the access is staged.
+type InvitationAccess struct {
+	AppID    string
+	GroupIDs []string
+	RoleIDs  []string
+}
+
 // Store is the persistence interface for users. It is defined here, at the
 // consumer boundary, as per Go convention.
 type Store interface {
@@ -178,8 +187,18 @@ type TokenStore interface {
 	MarkInvitationAccepted(ctx context.Context, token string) error
 	// DeleteInvitation removes one pending invitation by ID (admin revoke).
 	DeleteInvitation(ctx context.Context, id string) error
+	// GetInvitationByID returns an invitation by its ID regardless of whether
+	// it is still pending, so the admin pending-invite list can load its
+	// staged access.
+	GetInvitationByID(ctx context.Context, id string) (*Invitation, error)
 	ListPendingInvitations(ctx context.Context) ([]*Invitation, error)
 	// DeleteExpiredInvitations removes invitations that expired and were never
 	// accepted. Consumed rows are kept as a short audit trail.
 	DeleteExpiredInvitations(ctx context.Context) error
+
+	// Invitation access staging. SetInvitationAccess replaces everything staged
+	// on one invitation in a single transaction; GetInvitationAccess reads it
+	// back as one entry per app that has any staged row.
+	SetInvitationAccess(ctx context.Context, invitationID string, access []InvitationAccess) error
+	GetInvitationAccess(ctx context.Context, invitationID string) ([]InvitationAccess, error)
 }

@@ -7,12 +7,14 @@ admin UI.
 
 ```
 GET /api/v1/whoami
-GET /api/v1/users
+GET /api/v1/users?updated_since=<RFC3339>
 GET /api/v1/users/{id}
+GET /api/v1/users/{id}/apps
 GET /api/v1/apps
 GET /api/v1/apps/{id}
+GET /api/v1/apps/{id}/users
 GET /api/v1/sessions
-GET /api/v1/audit?page=1&limit=50
+GET /api/v1/audit?page=1&limit=50&action=<action>&since=<RFC3339>
 ```
 
 ## Authentication
@@ -78,6 +80,11 @@ not fail the request.
 
 ### `GET /api/v1/users` and `GET /api/v1/users/{id}`
 
+`GET /api/v1/users` accepts an optional `?updated_since=<RFC3339>` query
+parameter (fractional seconds allowed) to return only users with
+`updated_at >= updated_since`. A malformed timestamp returns `400`
+(`{"error": "invalid updated_since timestamp"}`).
+
 ```json
 {
   "users": [
@@ -91,6 +98,36 @@ not fail the request.
       "email_verified": true,
       "created_at": "2026-01-04T10:00:00Z",
       "updated_at": "2026-11-01T18:22:41Z"
+    }
+  ]
+}
+```
+
+### `GET /api/v1/users/{id}/apps`
+
+Returns the apps a user can access along with their app-scoped `roles` and
+`groups` (always arrays, `[]` when empty), or `404` if the user does not
+exist.
+
+```json
+{
+  "user_id": "e0d8…",
+  "apps": [
+    {
+      "id": "7c2e…",
+      "slug": "grafana",
+      "name": "Grafana",
+      "description": "Dashboards",
+      "host_pattern": "grafana.example.com",
+      "default_url": "https://grafana.example.com",
+      "is_active": true,
+      "session_duration_hours": 0,
+      "oauth_enabled": true,
+      "client_id": "passage-grafana",
+      "created_at": "2026-02-14T08:00:00Z",
+      "updated_at": "2026-10-30T12:00:00Z",
+      "roles": ["viewer"],
+      "groups": ["ops"]
     }
   ]
 }
@@ -123,6 +160,33 @@ not fail the request.
 `client_secret_hash` is never exposed. `session_duration_hours: 0` means the app
 uses the global session duration.
 
+### `GET /api/v1/apps/{id}/users`
+
+Returns the users with access to an app along with their app-scoped `roles` and
+`groups` (always arrays, `[]` when empty), or `404` if the app does not
+exist.
+
+```json
+{
+  "app_id": "7c2e…",
+  "users": [
+    {
+      "id": "e0d8…",
+      "username": "alice",
+      "email": "alice@example.com",
+      "name": "Alice Example",
+      "is_admin": true,
+      "is_active": true,
+      "email_verified": true,
+      "created_at": "2026-01-04T10:00:00Z",
+      "updated_at": "2026-11-01T18:22:41Z",
+      "roles": ["admin"],
+      "groups": ["ops"]
+    }
+  ]
+}
+```
+
 ### `GET /api/v1/sessions`
 
 Active (non-expired) sessions, newest first.
@@ -135,6 +199,7 @@ Active (non-expired) sessions, newest first.
       "user_id": "e0d8…",
       "username": "alice",
       "app_id": null,
+      "impersonating_user_id": null,
       "ip_address": "192.0.2.10",
       "user_agent": "Mozilla/5.0 …",
       "created_at": "2026-11-11T08:00:00Z",
@@ -146,14 +211,22 @@ Active (non-expired) sessions, newest first.
 ```
 
 `app_id` is `null` for a global (admin) session and the app's ID for an
-app-scoped session. This endpoint is read-only: revoking a session is an admin
-UI action.
+app-scoped session. `impersonating_user_id` is `null` for a normal session, or
+the target user's ID while an administrator is actively impersonating that user
+(`user_id` and `username` remain the acting administrator). This endpoint is
+read-only: revoking a session is an admin UI action.
 
-### `GET /api/v1/audit?page=1&limit=50`
+### `GET /api/v1/audit?page=1&limit=50&action=<action>&since=<RFC3339>`
 
 Administrative audit events, newest first. `limit` defaults to 50 and is capped
-at 500; `page` is 1-based. Invalid values fall back to the defaults rather than
-erroring, and out-of-range pages return an empty array.
+at 500; `page` is 1-based. Invalid pagination values fall back to the defaults
+rather than erroring, and out-of-range pages return an empty array. Optional
+filters:
+
+- `action`: exact audit action name (for example `api_token.create` or `user.impersonate.start`).
+- `since`: UTC RFC 3339 timestamp (fractional seconds allowed); returns events
+  with `created_at >= since`. An invalid `since` value returns `400`
+  (`{"error": "invalid since timestamp"}`).
 
 ```json
 {

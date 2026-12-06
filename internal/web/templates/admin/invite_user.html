@@ -5,6 +5,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Invite user — Passage Admin</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/favicon.ico" sizes="32x32">
   <link rel="stylesheet" href="/static/passage.css">
   <link rel="stylesheet" href="/static/themes.css">
   <script src="/static/app.js" defer></script>
@@ -93,11 +95,15 @@
               <td class="td-muted" data-label="Invited by">{{if .InvitedBy}}{{.InvitedBy}}{{else}}<span class="text-faint">&mdash;</span>{{end}}</td>
               <td class="td-mono whitespace-nowrap" data-label="Expires">{{.ExpiresAt.Format "2006-01-02 15:04"}}</td>
               <td data-label="">
-                <form method="POST" class="text-right" action="/admin/users/invitations/{{.ID}}/revoke">
-                  {{csrfField $.CSRFToken}}
-                  <button type="submit" class="btn btn-danger btn-sm"
-                          data-confirm="Revoke this invitation? The link will stop working.">Revoke</button>
-                </form>
+                <div class="flex flex-wrap items-center justify-end gap-2">
+                  {{if .AppCount}}<span class="text-xs text-muted">{{.AppCount}} apps</span>{{else}}<span class="text-xs text-faint">No access</span>{{end}}
+                  <a class="btn btn-outline btn-sm" href="/admin/users/invitations/{{.ID}}/access">Set access</a>
+                  <form method="POST" action="/admin/users/invitations/{{.ID}}/revoke">
+                    {{csrfField $.CSRFToken}}
+                    <button type="submit" class="btn btn-danger btn-sm"
+                            data-confirm="Revoke this invitation? The link will stop working.">Revoke</button>
+                  </form>
+                </div>
               </td>
             </tr>
             {{end}}

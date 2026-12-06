@@ -5,6 +5,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Logs — Passage Admin</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/favicon.ico" sizes="32x32">
   <link rel="stylesheet" href="/static/passage.css">
   <link rel="stylesheet" href="/static/themes.css">
 </head>
@@ -24,10 +26,13 @@
   <nav class="tabs" aria-label="Log sections">
     <a href="/admin/logs?tab=signins" class="tab{{if eq .Tab "signins"}} is-active{{end}}"{{if eq .Tab "signins"}} aria-current="page"{{end}}>Sign-ins</a>
     <a href="/admin/logs?tab=admin" class="tab{{if eq .Tab "admin"}} is-active{{end}}"{{if eq .Tab "admin"}} aria-current="page"{{end}}>Admin actions</a>
+    <a href="/admin/logs?tab=webhooks" class="tab{{if eq .Tab "webhooks"}} is-active{{end}}"{{if eq .Tab "webhooks"}} aria-current="page"{{end}}>Webhook deliveries</a>
   </nav>
 
   {{if eq .Tab "admin"}}
   {{with .Admin}}{{template "admin-logs-admin" .}}{{end}}
+  {{else if eq .Tab "webhooks"}}
+  {{with .Webhooks}}{{template "admin-logs-webhooks" .}}{{end}}
   {{else}}
   {{with .Signin}}{{template "admin-logs-signins" .}}{{end}}
   {{end}}
@@ -169,6 +174,78 @@
     {{template "ic-audit"}}
     <p class="empty-title">No audit log entries found</p>
     {{if .ActionFilter}}<p class="empty-sub">Try clearing the action filter.</p>{{else}}<p class="empty-sub">Administrative actions will appear here.</p>{{end}}
+  </div>
+  {{end}}
+{{end}}
+
+{{define "admin-logs-webhooks"}}
+  {{if .Unavailable}}
+  <div class="empty">
+    {{template "ic-arrow-up-right"}}
+    <p class="empty-title">Lifecycle webhooks are not configured</p>
+    <p class="empty-sub">Delivery history will appear here once lifecycle webhooks are enabled.</p>
+  </div>
+  {{else if .Deliveries}}
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th scope="col">Time</th>
+          <th scope="col">Event</th>
+          <th scope="col">Webhook</th>
+          <th scope="col">Status</th>
+          <th scope="col">Attempts</th>
+          <th scope="col">HTTP</th>
+          <th scope="col">Detail</th>
+          <th scope="col" class="text-right">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Deliveries}}
+        <tr>
+          <td class="td-mono whitespace-nowrap">{{.CreatedAt.Format "2006-01-02 15:04:05"}}</td>
+          <td><code class="rounded bg-raised px-1.5 py-0.5 font-mono text-xs">{{.EventType}}</code></td>
+          <td class="max-w-xs truncate">
+            <span class="td-mono" title="{{.WebhookURL}}">{{.WebhookURL}}</span>
+            {{if .AppName}}
+              <span class="badge badge-gray ml-1">{{.AppName}}</span>
+            {{else}}
+              <span class="badge badge-gray ml-1">Global</span>
+            {{end}}
+          </td>
+          <td>
+            {{if eq .Status "delivered"}}
+            <span class="badge badge-green">delivered</span>
+            {{else if eq .Status "failed"}}
+            <span class="badge badge-red">failed</span>
+            {{else}}
+            <span class="badge badge-amber">pending</span>
+            {{end}}
+          </td>
+          <td class="td-mono">{{.Attempts}}</td>
+          <td class="td-mono">{{if gt .LastStatusCode 0}}{{.LastStatusCode}}{{else}}&mdash;{{end}}</td>
+          <td class="td-muted max-w-xs truncate" title="{{.LastError}}">{{if .LastError}}{{.LastError}}{{else}}&mdash;{{end}}</td>
+          <td class="text-right">
+            {{if or (eq .Status "failed") (eq .Status "pending")}}
+            <form method="POST" action="/admin/logs/webhooks/{{.ID}}/retry" class="inline">
+              {{csrfField $.CSRFToken}}
+              <button type="submit" class="btn btn-outline btn-sm">Retry</button>
+            </form>
+            {{else}}
+            <span class="text-faint">&mdash;</span>
+            {{end}}
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{template "admin-pagination" .Pager}}
+  {{else}}
+  <div class="empty">
+    {{template "ic-arrow-up-right"}}
+    <p class="empty-title">No webhook deliveries yet</p>
+    <p class="empty-sub">Lifecycle event deliveries and test sends will appear here.</p>
   </div>
   {{end}}
 {{end}}

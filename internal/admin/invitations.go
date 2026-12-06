@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -22,14 +23,39 @@ const (
 	invitationExpiryDaysMax     = 30
 )
 
+// pendingInvitationRow pairs an invitation with the number of apps its staged
+// access covers, for the pending-list summary.
+type pendingInvitationRow struct {
+	*user.Invitation
+	AppCount int
+}
+
 // inviteUserData is the render data for the invite form and the pending list.
 type inviteUserData struct {
 	basePage
-	Invitations    []*user.Invitation
+	Invitations    []pendingInvitationRow
 	Email          string
 	Name           string
 	ExpiryDays     int
 	SMTPConfigured bool
+}
+
+// pendingInvitationRows joins each pending invitation with its staged app
+// count. The pending list is small and not paginated, so one
+// GetInvitationAccess per row is acceptable; a failed lookup degrades to "No
+// access" rather than blocking a page whose form is the primary purpose.
+func (h *Handler) pendingInvitationRows(ctx context.Context, invitations []*user.Invitation) []pendingInvitationRow {
+	rows := make([]pendingInvitationRow, len(invitations))
+	for i, inv := range invitations {
+		rows[i] = pendingInvitationRow{Invitation: inv}
+		access, err := h.userSvc.GetInvitationAccess(ctx, inv.ID)
+		if err != nil {
+			h.logger.Warn("admin: get staged access for invitation", "invitation_id", inv.ID, "error", err)
+			continue
+		}
+		rows[i].AppCount = len(access)
+	}
+	return rows
 }
 
 // GetInviteUser renders the invitation form and the list of pending invites.
@@ -43,7 +69,7 @@ func (h *Handler) GetInviteUser(w http.ResponseWriter, r *http.Request) {
 
 	h.render(w, r, "admin-invite-user", inviteUserData{
 		basePage:       h.baseQueryFlash(r, "users"),
-		Invitations:    invitations,
+		Invitations:    h.pendingInvitationRows(r.Context(), invitations),
 		ExpiryDays:     invitationExpiryDaysDefault,
 		SMTPConfigured: h.smtpConfigured(r.Context()),
 	})
@@ -59,7 +85,7 @@ func (h *Handler) PostInviteUser(w http.ResponseWriter, r *http.Request) {
 		}
 		h.render(w, r, "admin-invite-user", inviteUserData{
 			basePage:       h.baseFlash(r, "users", &Flash{Type: "error", Message: msg}),
-			Invitations:    pending,
+			Invitations:    h.pendingInvitationRows(r.Context(), pending),
 			Email:          emailAddr,
 			Name:           name,
 			ExpiryDays:     days,

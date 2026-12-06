@@ -61,9 +61,37 @@ type AuditRecord struct {
 	CreatedAt  time.Time
 }
 
+// AppUserAccess describes one user's access to an app, including roles and groups.
+type AppUserAccess struct {
+	User   *user.User
+	Roles  []string
+	Groups []string
+}
+
+// UserAppAccess describes one app accessible to a user, including roles and groups.
+type UserAppAccess struct {
+	App    *app.App
+	Roles  []string
+	Groups []string
+}
+
+// accessSource reads per-app and per-user access grants.
+type accessSource interface {
+	ListAppUsers(ctx context.Context, appID string) ([]AppUserAccess, error)
+	ListUserApps(ctx context.Context, userID string) ([]UserAppAccess, error)
+}
+
+// AuditFilter constrains a ListAudit query. Zero values mean "no constraint".
+type AuditFilter struct {
+	Action string
+	Since  time.Time
+	Limit  int
+	Offset int
+}
+
 // auditSource reads administrative audit entries.
 type auditSource interface {
-	ListAudit(ctx context.Context, limit, offset int) ([]AuditRecord, error)
+	ListAudit(ctx context.Context, f AuditFilter) ([]AuditRecord, error)
 }
 
 // Handler serves the read-only /api/v1 endpoints. It holds no state beyond its
@@ -74,6 +102,7 @@ type Handler struct {
 	apps     appSource
 	sessions sessionSource
 	audit    auditSource
+	access   accessSource
 	logger   *slog.Logger
 }
 
@@ -94,14 +123,21 @@ func NewHandler(
 	}
 }
 
+// SetAccessSource wires the optional per-app/per-user access reader.
+func (h *Handler) SetAccessSource(src accessSource) {
+	h.access = src
+}
+
 // Routes registers the API endpoints. The router is mounted at /api/v1 behind
 // RequireToken. There are deliberately no mutation routes.
 func (h *Handler) Routes(r chi.Router) {
 	r.Get("/whoami", h.GetWhoami)
 	r.Get("/users", h.GetUsers)
 	r.Get("/users/{id}", h.GetUser)
+	r.Get("/users/{id}/apps", h.GetUserApps)
 	r.Get("/apps", h.GetApps)
 	r.Get("/apps/{id}", h.GetApp)
+	r.Get("/apps/{id}/users", h.GetAppUsers)
 	r.Get("/sessions", h.GetSessions)
 	r.Get("/audit", h.GetAudit)
 }
@@ -136,6 +172,17 @@ type usersResponse struct {
 	Users []userResponse `json:"users"`
 }
 
+type appUserResponse struct {
+	userResponse
+	Roles  []string `json:"roles"`
+	Groups []string `json:"groups"`
+}
+
+type appUsersResponse struct {
+	AppID string            `json:"app_id"`
+	Users []appUserResponse `json:"users"`
+}
+
 // appResponse is the public shape of an app. client_id is a public OAuth
 // identifier, not a secret; client_secret_hash and redirect URIs are omitted.
 type appResponse struct {
@@ -157,18 +204,30 @@ type appsResponse struct {
 	Apps []appResponse `json:"apps"`
 }
 
+type userAppResponse struct {
+	appResponse
+	Roles  []string `json:"roles"`
+	Groups []string `json:"groups"`
+}
+
+type userAppsResponse struct {
+	UserID string            `json:"user_id"`
+	Apps   []userAppResponse `json:"apps"`
+}
+
 // sessionResponse exposes the session's public identifier only. The session ID
 // itself is a bearer token and must never be serialised.
 type sessionResponse struct {
-	PublicID   string  `json:"public_id"`
-	UserID     string  `json:"user_id"`
-	Username   string  `json:"username"`
-	AppID      *string `json:"app_id"`
-	IPAddress  string  `json:"ip_address"`
-	UserAgent  string  `json:"user_agent"`
-	CreatedAt  string  `json:"created_at"`
-	LastUsedAt *string `json:"last_used_at"`
-	ExpiresAt  string  `json:"expires_at"`
+	PublicID            string  `json:"public_id"`
+	UserID              string  `json:"user_id"`
+	Username            string  `json:"username"`
+	AppID               *string `json:"app_id"`
+	ImpersonatingUserID *string `json:"impersonating_user_id"`
+	IPAddress           string  `json:"ip_address"`
+	UserAgent           string  `json:"user_agent"`
+	CreatedAt           string  `json:"created_at"`
+	LastUsedAt          *string `json:"last_used_at"`
+	ExpiresAt           string  `json:"expires_at"`
 }
 
 type sessionsResponse struct {
@@ -213,8 +272,22 @@ func (h *Handler) GetWhoami(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// GetUsers returns every user account.
+// GetUsers returns user accounts, optionally filtered by ?updated_since=<RFC3339>.
 func (h *Handler) GetUsers(w http.ResponseWriter, r *http.Request) {
+	var (
+		since    time.Time
+		hasSince bool
+	)
+	if v := r.URL.Query().Get("updated_since"); v != "" {
+		parsed, err := parseTimestamp(v)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid updated_since timestamp")
+			return
+		}
+		since = parsed
+		hasSince = true
+	}
+
 	users, err := h.users.List(r.Context())
 	if err != nil {
 		h.logError(r, "list users", err)
@@ -222,9 +295,12 @@ func (h *Handler) GetUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	out := make([]userResponse, len(users))
-	for i, u := range users {
-		out[i] = userPayload(u)
+	out := make([]userResponse, 0, len(users))
+	for _, u := range users {
+		if hasSince && u.UpdatedAt.Before(since) {
+			continue
+		}
+		out = append(out, userPayload(u))
 	}
 	writeJSON(w, http.StatusOK, usersResponse{Users: out})
 }
@@ -242,6 +318,46 @@ func (h *Handler) GetUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, userPayload(u))
+}
+
+// GetUserApps returns the apps a user can access along with their roles and groups.
+func (h *Handler) GetUserApps(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	u, err := h.users.GetByID(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, user.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not found")
+			return
+		}
+		h.logError(r, "get user", err, "user_id", id)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+
+	if h.access == nil {
+		writeJSON(w, http.StatusOK, userAppsResponse{UserID: u.ID, Apps: []userAppResponse{}})
+		return
+	}
+
+	entries, err := h.access.ListUserApps(r.Context(), u.ID)
+	if err != nil {
+		h.logError(r, "list user apps", err, "user_id", u.ID)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+
+	out := make([]userAppResponse, 0, len(entries))
+	for _, entry := range entries {
+		if entry.App == nil {
+			continue
+		}
+		out = append(out, userAppResponse{
+			appResponse: appPayload(entry.App),
+			Roles:       nonNilStrings(entry.Roles),
+			Groups:      nonNilStrings(entry.Groups),
+		})
+	}
+	writeJSON(w, http.StatusOK, userAppsResponse{UserID: u.ID, Apps: out})
 }
 
 // GetApps returns every registered app.
@@ -275,6 +391,46 @@ func (h *Handler) GetApp(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, appPayload(a))
 }
 
+// GetAppUsers returns the users with access to an app along with their roles and groups.
+func (h *Handler) GetAppUsers(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	a, err := h.apps.GetByID(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, app.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not found")
+			return
+		}
+		h.logError(r, "get app", err, "app_id", id)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+
+	if h.access == nil {
+		writeJSON(w, http.StatusOK, appUsersResponse{AppID: a.ID, Users: []appUserResponse{}})
+		return
+	}
+
+	entries, err := h.access.ListAppUsers(r.Context(), a.ID)
+	if err != nil {
+		h.logError(r, "list app users", err, "app_id", a.ID)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+
+	out := make([]appUserResponse, 0, len(entries))
+	for _, entry := range entries {
+		if entry.User == nil {
+			continue
+		}
+		out = append(out, appUserResponse{
+			userResponse: userPayload(entry.User),
+			Roles:        nonNilStrings(entry.Roles),
+			Groups:       nonNilStrings(entry.Groups),
+		})
+	}
+	writeJSON(w, http.StatusOK, appUsersResponse{AppID: a.ID, Users: out})
+}
+
 // GetSessions returns every active session, with usernames resolved for
 // readability. A failure to load users degrades the usernames to empty rather
 // than failing the whole listing.
@@ -298,15 +454,16 @@ func (h *Handler) GetSessions(w http.ResponseWriter, r *http.Request) {
 	out := make([]sessionResponse, len(sessions))
 	for i, s := range sessions {
 		out[i] = sessionResponse{
-			PublicID:   s.PublicID,
-			UserID:     s.UserID,
-			Username:   usernames[s.UserID],
-			AppID:      s.AppID,
-			IPAddress:  s.IPAddress,
-			UserAgent:  s.UserAgent,
-			CreatedAt:  rfc3339(s.CreatedAt),
-			LastUsedAt: rfc3339Ptr(s.LastUsedAt),
-			ExpiresAt:  rfc3339(s.ExpiresAt),
+			PublicID:            s.PublicID,
+			UserID:              s.UserID,
+			Username:            usernames[s.UserID],
+			AppID:               s.AppID,
+			ImpersonatingUserID: s.ImpersonatingUserID,
+			IPAddress:           s.IPAddress,
+			UserAgent:           s.UserAgent,
+			CreatedAt:           rfc3339(s.CreatedAt),
+			LastUsedAt:          rfc3339Ptr(s.LastUsedAt),
+			ExpiresAt:           rfc3339(s.ExpiresAt),
 		}
 	}
 	writeJSON(w, http.StatusOK, sessionsResponse{Sessions: out})
@@ -314,8 +471,26 @@ func (h *Handler) GetSessions(w http.ResponseWriter, r *http.Request) {
 
 // GetAudit returns one page of administrative audit events, newest first.
 func (h *Handler) GetAudit(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	action := q.Get("action")
+
+	var since time.Time
+	if v := q.Get("since"); v != "" {
+		parsed, err := parseTimestamp(v)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid since timestamp")
+			return
+		}
+		since = parsed
+	}
+
 	page, limit := auditPage(r)
-	events, err := h.audit.ListAudit(r.Context(), limit, (page-1)*limit)
+	events, err := h.audit.ListAudit(r.Context(), AuditFilter{
+		Action: action,
+		Since:  since,
+		Limit:  limit,
+		Offset: (page - 1) * limit,
+	})
 	if err != nil {
 		h.logError(r, "list audit events", err)
 		writeError(w, http.StatusInternalServerError, "internal server error")
@@ -394,6 +569,22 @@ func auditPage(r *http.Request) (page, limit int) {
 		page = maxAuditPage
 	}
 	return page, limit
+}
+
+// parseTimestamp parses an RFC 3339 timestamp, accepting optional fractional seconds.
+func parseTimestamp(v string) (time.Time, error) {
+	if t, err := time.Parse(time.RFC3339, v); err == nil {
+		return t, nil
+	}
+	return time.Parse(time.RFC3339Nano, v)
+}
+
+// nonNilStrings ensures empty string slices serialize as [] rather than null.
+func nonNilStrings(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
 }
 
 // rfc3339 formats a timestamp for the API. Every time in a response is UTC

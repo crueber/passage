@@ -27,6 +27,15 @@ type multiAppClient struct {
 	access     bool
 }
 
+func (m *multiAppClient) GetByID(_ context.Context, id string) (*app.App, error) {
+	for _, a := range m.byClientID {
+		if a.ID == id {
+			return a, nil
+		}
+	}
+	return nil, app.ErrNotFound
+}
+
 func (m *multiAppClient) GetByClientID(_ context.Context, clientID string) (*app.App, error) {
 	a, ok := m.byClientID[clientID]
 	if !ok {
@@ -74,6 +83,7 @@ func seedAdditionalApp(t *testing.T, db *sql.DB, a *app.App) {
 		t.Fatalf("seedAdditionalApp(%s): %v", a.ClientID, err)
 	}
 	a.ID = appID
+	a.IsActive = true
 }
 
 // TestRegression_DeleteExpired_PreservesUsedRefreshTokenTombstones verifies
@@ -95,7 +105,7 @@ func TestRegression_DeleteExpired_PreservesUsedRefreshTokenTombstones(t *testing
 	tc := newTestServiceWithDB(t, db, testApp, testUser)
 
 	// Step 1: issue initial authorization code and exchange for refresh token rt1.
-	code, err := tc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "st", "", "", "", time.Now().UTC(), tc.userID, "")
+	code, err := tc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "st", "", "", "", time.Now().UTC(), tc.userID, "", "", "")
 	if err != nil {
 		t.Fatalf("Authorize: %v", err)
 	}
@@ -257,7 +267,7 @@ func TestRegression_DeleteExpired_PreservesActiveRevokedJTIAcrossTimezones(t *te
 		testUser := &user.User{Username: "bob", Email: "bob@example.com", Name: "Bob"}
 		tc := newTestServiceWithDB(t, svcDB, testApp, testUser)
 
-		code, err := tc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now().UTC(), tc.userID, "")
+		code, err := tc.svc.Authorize(ctx, clientID, redirectURI, "openid", "", "", "", "", "", time.Now().UTC(), tc.userID, "", "", "")
 		if err != nil {
 			t.Fatalf("Authorize: %v", err)
 		}
@@ -323,13 +333,13 @@ func TestRegression_TokenEndpoint_ClientIDMismatchReturnsInvalidGrant(t *testing
 	router := newTestRouter(h)
 
 	// Issue a code belonging to client-a (kept unused for the code-mismatch tests).
-	codeForA, err := svc.Authorize(ctx, clientAID, redirectURIA, "openid", "", "", "", "", "", time.Now().UTC(), userID, "")
+	codeForA, err := svc.Authorize(ctx, clientAID, redirectURIA, "openid", "", "", "", "", "", time.Now().UTC(), userID, "", "", "")
 	if err != nil {
 		t.Fatalf("Authorize(codeForA): %v", err)
 	}
 
 	// Issue and exchange a second code for client-a to obtain a refresh token belonging to client-a.
-	codeForRefresh, err := svc.Authorize(ctx, clientAID, redirectURIA, "openid", "", "", "", "", "", time.Now().UTC(), userID, "")
+	codeForRefresh, err := svc.Authorize(ctx, clientAID, redirectURIA, "openid", "", "", "", "", "", time.Now().UTC(), userID, "", "", "")
 	if err != nil {
 		t.Fatalf("Authorize(codeForRefresh): %v", err)
 	}
