@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Passage Social Card</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1200px;
+    height: 630px;
+    overflow: hidden;
+    background: #0d1117;
+    color: #eef2f7;
+    font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: geometricPrecision;
+  }
+
+  .card {
+    position: relative;
+    width: 1200px;
+    height: 630px;
+    overflow: hidden;
+    background:
+      radial-gradient(circle at 77% 50%, rgba(217, 160, 74, 0.14), rgba(217, 160, 74, 0.04) 16%, transparent 32%),
+      radial-gradient(circle at 77% 53%, rgba(127, 163, 204, 0.18), rgba(111, 147, 189, 0.06) 28%, transparent 50%),
+      radial-gradient(circle at 88% 86%, rgba(79, 174, 122, 0.11), transparent 34%),
+      radial-gradient(circle at 11% 25%, rgba(127, 163, 204, 0.10), rgba(217, 160, 74, 0.025) 12%, transparent 24%),
+      #0d1117;
+  }
+
+  /* Full-bleed architectural blueprint layer */
+  .blueprint {
+    position: absolute;
+    inset: 0;
+    width: 1200px;
+    height: 630px;
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  /* Subtle ~3% fractal noise grain */
+  .grain {
+    position: absolute;
+    inset: 0;
+    width: 1200px;
+    height: 630px;
+    opacity: 0.03;
+    pointer-events: none;
+    z-index: 2;
+    mix-blend-mode: overlay;
+  }
+
+  /* Left editorial column — >= 72px safe margin on all sides */
+  .content {
+    position: relative;
+    z-index: 3;
+    height: 630px;
+    padding: 108px 84px 88px 84px;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: flex-start;
+    max-width: 620px;
+  }
+
+  .emblem-wrap {
+    position: relative;
+    width: 92px;
+    height: 92px;
+    margin-bottom: 34px;
+  }
+
+  .emblem-aura {
+    position: absolute;
+    inset: -26px;
+    border-radius: 50%;
+    background:
+      radial-gradient(circle at 50% 42%, rgba(236, 199, 137, 0.22), transparent 46%),
+      radial-gradient(circle at 50% 55%, rgba(127, 163, 204, 0.22), transparent 68%);
+    filter: blur(8px);
+    pointer-events: none;
+  }
+
+  .emblem {
+    position: relative;
+    width: 92px;
+    height: 92px;
+    display: block;
+  }
+
+  h1 {
+    font-size: 76px;
+    line-height: 1.02;
+    font-weight: 800;
+    letter-spacing: -0.032em;
+    color: #eef2f7;
+    margin-bottom: 20px;
+  }
+
+  .subtitle {
+    font-size: 27px;
+    line-height: 1.38;
+    font-weight: 400;
+    letter-spacing: -0.01em;
+    color: #a7b3c2;
+    margin-bottom: 36px;
+  }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 11px;
+    padding: 10px 20px;
+    border-radius: 999px;
+    background: #141a22;
+    border: 1px solid #2e3b4e;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.04),
+      0 6px 20px -6px rgba(0, 0, 0, 0.55);
+    font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+    font-size: 17px;
+    line-height: 1;
+    font-weight: 500;
+    letter-spacing: 0.01em;
+    color: #b0bdcd;
+  }
+
+  .pill .dot {
+    color: #d9a04a;
+    font-weight: 700;
+  }
+</style>
+</head>
+<body>
+<div class="card">
+
+  <!-- Architectural Portal / Gateway Blueprint Motif -->
+  <svg class="blueprint" viewBox="0 0 1200 630" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <defs>
+      <!-- Smooth horizontal fade masking the left side cleanly into #0d1117 -->
+      <linearGradient id="portalFadeX" x1="450" y1="0" x2="700" y2="0" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#000000"/>
+        <stop offset="40%" stop-color="#666666"/>
+        <stop offset="100%" stop-color="#ffffff"/>
+      </linearGradient>
+      <mask id="portalMask">
+        <rect x="0" y="0" width="1200" height="630" fill="url(#portalFadeX)"/>
+      </mask>
+
+      <!-- Warm hearth light rays from inner archway center (925, 316) -->
+      <radialGradient id="hearthGlow" cx="925" cy="316" r="155" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#ecc789" stop-opacity="0.32"/>
+        <stop offset="32%" stop-color="#d9a04a" stop-opacity="0.12"/>
+        <stop offset="68%" stop-color="#7fa3cc" stop-opacity="0.04"/>
+        <stop offset="100%" stop-color="#0d1117" stop-opacity="0"/>
+      </radialGradient>
+
+      <linearGradient id="rayUp" x1="925" y1="316" x2="925" y2="65" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#ecc789" stop-opacity="0.24"/>
+        <stop offset="100%" stop-color="#ecc789" stop-opacity="0"/>
+      </linearGradient>
+      <linearGradient id="rayDiagL" x1="925" y1="316" x2="715" y2="106" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#ecc789" stop-opacity="0.16"/>
+        <stop offset="100%" stop-color="#7fa3cc" stop-opacity="0"/>
+      </linearGradient>
+      <linearGradient id="rayDiagR" x1="925" y1="316" x2="1135" y2="106" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#ecc789" stop-opacity="0.16"/>
+        <stop offset="100%" stop-color="#7fa3cc" stop-opacity="0"/>
+      </linearGradient>
+      <linearGradient id="rayHearthFloor" x1="925" y1="335" x2="925" y2="630" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#d9a04a" stop-opacity="0.18"/>
+        <stop offset="52%" stop-color="#7fa3cc" stop-opacity="0.05"/>
+        <stop offset="100%" stop-color="#0d1117" stop-opacity="0"/>
+      </linearGradient>
+
+      <!-- Soft glow for beacon star -->
+      <filter id="starBloom" x="-80%" y="-80%" width="260%" height="260%">
+        <feGaussianBlur stdDeviation="5.5" result="blur"/>
+        <feMerge>
+          <feMergeNode in="blur"/>
+          <feMergeNode in="SourceGraphic"/>
+        </feMerge>
+      </filter>
+
+      <filter id="nodeGlow" x="-120%" y="-120%" width="340%" height="340%">
+        <feGaussianBlur stdDeviation="3.5" result="blur"/>
+        <feMerge>
+          <feMergeNode in="blur"/>
+          <feMergeNode in="SourceGraphic"/>
+        </feMerge>
+      </filter>
+    </defs>
+
+    <g mask="url(#portalMask)">
+      <!-- Inner hearth light pool + subtle radiating architectural rays -->
+      <path d="M859 630 V335 A66 66 0 0 1 991 335 V630 Z" fill="url(#rayHearthFloor)"/>
+      <circle cx="925" cy="316" r="155" fill="url(#hearthGlow)"/>
+
+      <!-- Subtle radial construction rays through center (925, 335) -->
+      <line x1="925" y1="335" x2="925" y2="-30" stroke="url(#rayUp)" stroke-width="1"/>
+      <line x1="925" y1="335" x2="650" y2="60" stroke="url(#rayDiagL)" stroke-width="1"/>
+      <line x1="925" y1="335" x2="1200" y2="60" stroke="url(#rayDiagR)" stroke-width="1"/>
+      <line x1="925" y1="335" x2="545" y2="165" stroke="#1e2634" stroke-width="1" stroke-opacity="0.7"/>
+      <line x1="925" y1="335" x2="1245" y2="195" stroke="#1e2634" stroke-width="1" stroke-opacity="0.7"/>
+
+      <!-- Fine spring-line horizontal axis (y = 335) and centerline axis (x = 925) -->
+      <line x1="480" y1="335" x2="1220" y2="335" stroke="#1e2634" stroke-width="1"/>
+      <line x1="925" y1="-20" x2="925" y2="640" stroke="#1e2634" stroke-width="1"/>
+
+      <!-- Outer dashed perimeter archway (R = 408) -->
+      <path d="M517 650 V335 A408 408 0 0 1 1333 335 V650"
+            stroke="#2a3442" stroke-width="1.2" stroke-dasharray="5 8" stroke-opacity="0.9"/>
+
+      <!-- 6 nested geometric archways (R = 352, 294, 236, 178, 120, 66) -->
+      <!-- Arch 6 (outermost solid, R = 352) -->
+      <path d="M573 650 V335 A352 352 0 0 1 1277 335 V650"
+            stroke="#222b3a" stroke-width="1"/>
+
+      <!-- Arch 5 (R = 294) -->
+      <path d="M631 650 V335 A294 294 0 0 1 1219 335 V650"
+            stroke="#2a3442" stroke-width="1.1"/>
+
+      <!-- Arch 4 (R = 236) -->
+      <path d="M689 650 V335 A236 236 0 0 1 1161 335 V650"
+            stroke="#344256" stroke-width="1.15"/>
+
+      <!-- Arch 3 (R = 178) -->
+      <path d="M747 650 V335 A178 178 0 0 1 1103 335 V650"
+            stroke="#3e4e69" stroke-width="1.25"/>
+
+      <!-- Arch 2 (R = 120) -->
+      <path d="M805 650 V335 A120 120 0 0 1 1045 335 V650"
+            stroke="#5a769b" stroke-width="1.35" stroke-opacity="0.88"/>
+
+      <!-- Arch 1 (innermost hearth portal, R = 66) -->
+      <path d="M859 650 V335 A66 66 0 0 1 991 335 V650"
+            stroke="#7fa3cc" stroke-width="1.6"/>
+
+      <!-- Fine spring-line architectural tick marks at jamb intersections (y = 335) -->
+      <g stroke="#4c6080" stroke-width="1.2" stroke-opacity="0.88">
+        <line x1="573" y1="329" x2="573" y2="341"/>
+        <line x1="631" y1="329" x2="631" y2="341"/>
+        <line x1="689" y1="328" x2="689" y2="342"/>
+        <line x1="747" y1="328" x2="747" y2="342"/>
+        <line x1="805" y1="327" x2="805" y2="343"/>
+        <line x1="859" y1="326" x2="859" y2="344"/>
+        <line x1="991" y1="326" x2="991" y2="344"/>
+        <line x1="1045" y1="327" x2="1045" y2="343"/>
+        <line x1="1103" y1="328" x2="1103" y2="342"/>
+        <line x1="1161" y1="328" x2="1161" y2="342"/>
+      </g>
+
+      <!-- Fine crown tick marks along x = 925 at arch apexes -->
+      <g stroke="#4c6080" stroke-width="1.2" stroke-opacity="0.88">
+        <line x1="919" y1="41"  x2="931" y2="41"/>
+        <line x1="919" y1="99"  x2="931" y2="99"/>
+        <line x1="918" y1="157" x2="932" y2="157"/>
+        <line x1="917" y1="215" x2="933" y2="215"/>
+        <line x1="916" y1="269" x2="934" y2="269"/>
+      </g>
+
+      <!-- Subtle threshold sill marker inside inner archway -->
+      <line x1="843" y1="468" x2="1007" y2="468" stroke="#3e4e69" stroke-width="1" stroke-dasharray="3 5" stroke-opacity="0.7"/>
+
+      <!-- Luminous 4-point star beacon inside innermost arch (exact Passage star geometry) -->
+      <g transform="translate(925, 286) scale(5.4)" filter="url(#starBloom)">
+        <path d="M0 0 C0.5 3.4 1.3 4.5 4.4 5.2 C1.3 5.9 0.5 7.2 0 17.2 C-0.5 7.2 -1.3 5.9 -4.4 5.2 C-1.3 4.5 -0.5 3.4 0 0 Z"
+              fill="#ecc789"/>
+      </g>
+      <g transform="translate(925, 286) scale(5.4)">
+        <path d="M0 0 C0.5 3.4 1.3 4.5 4.4 5.2 C1.3 5.9 0.5 7.2 0 17.2 C-0.5 7.2 -1.3 5.9 -4.4 5.2 C-1.3 4.5 -0.5 3.4 0 0 Z"
+              fill="#f8e3bc"/>
+      </g>
+
+      <!-- Constellation / service nodes placed cleanly on arch intersections -->
+      <!-- 1. Steel-blue node on Arch 4 @ 45deg NW: (758.1, 168.1) -->
+      <g filter="url(#nodeGlow)">
+        <circle cx="758.1" cy="168.1" r="10" fill="#7fa3cc" fill-opacity="0.16"/>
+        <circle cx="758.1" cy="168.1" r="3.6" fill="#93b2d6"/>
+      </g>
+
+      <!-- 2. Warm-gold node on Arch 5 @ 45deg NE: (1132.9, 127.1) -->
+      <g filter="url(#nodeGlow)">
+        <circle cx="1132.9" cy="127.1" r="11" fill="#d9a04a" fill-opacity="0.18"/>
+        <circle cx="1132.9" cy="127.1" r="4.0" fill="#ecc789"/>
+      </g>
+
+      <!-- 3. Steel-blue node on Arch 3 crown: (925, 157) -->
+      <g filter="url(#nodeGlow)">
+        <circle cx="925" cy="157" r="9" fill="#7fa3cc" fill-opacity="0.16"/>
+        <circle cx="925" cy="157" r="3.2" fill="#93b2d6"/>
+      </g>
+
+      <!-- 4. Emerald "200 OK" node on Arch 3 right jamb lower-right: (1103, 515) -->
+      <g filter="url(#nodeGlow)">
+        <circle cx="1103" cy="515" r="11.5" fill="#4fae7a" fill-opacity="0.20"/>
+        <circle cx="1103" cy="515" r="4.0" fill="#63c791"/>
+      </g>
+
+      <!-- 5. Emerald "200 OK" node on Arch 2 left spring-line: (805, 335) -->
+      <g filter="url(#nodeGlow)">
+        <circle cx="805" cy="335" r="9.5" fill="#4fae7a" fill-opacity="0.18"/>
+        <circle cx="805" cy="335" r="3.4" fill="#4fae7a"/>
+      </g>
+
+      <!-- 6. Warm-gold node on Arch 2 @ 45deg NE: (1009.9, 250.1) -->
+      <g filter="url(#nodeGlow)">
+        <circle cx="1009.9" cy="250.1" r="8.5" fill="#d9a04a" fill-opacity="0.18"/>
+        <circle cx="1009.9" cy="250.1" r="3.0" fill="#ecc789"/>
+      </g>
+
+      <!-- 7. Steel-blue node on Arch 5 left jamb: (631, 468) -->
+      <g filter="url(#nodeGlow)">
+        <circle cx="631" cy="468" r="8.5" fill="#7fa3cc" fill-opacity="0.14"/>
+        <circle cx="631" cy="468" r="2.9" fill="#7fa3cc"/>
+      </g>
+
+      <!-- 8. Faint steel-blue node on Arch 4 right spring-line: (1161, 335) -->
+      <g filter="url(#nodeGlow)">
+        <circle cx="1161" cy="335" r="9" fill="#7fa3cc" fill-opacity="0.14"/>
+        <circle cx="1161" cy="335" r="3.1" fill="#7fa3cc"/>
+      </g>
+    </g>
+  </svg>
+
+  <!-- Subtle fractal noise grain overlay -->
+  <svg class="grain" viewBox="0 0 1200 630" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <filter id="noiseFilter">
+      <feTurbulence type="fractalNoise" baseFrequency="0.82" numOctaves="3" stitchTiles="stitch"/>
+      <feColorMatrix type="saturate" values="0"/>
+    </filter>
+    <rect width="1200" height="630" filter="url(#noiseFilter)"/>
+  </svg>
+
+  <!-- Left Content Column -->
+  <div class="content">
+    <div class="emblem-wrap">
+      <div class="emblem-aura"></div>
+      <svg class="emblem" viewBox="0 0 92 92" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <defs>
+          <radialGradient id="sealFill" cx="46" cy="42" r="44" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#192331" stop-opacity="0.95"/>
+            <stop offset="100%" stop-color="#0f151e" stop-opacity="0.96"/>
+          </radialGradient>
+          <linearGradient id="outerRingGrad" x1="12" y1="10" x2="80" y2="82" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#7fa3cc" stop-opacity="0.72"/>
+            <stop offset="50%" stop-color="#3e4e69" stop-opacity="0.85"/>
+            <stop offset="100%" stop-color="#d9a04a" stop-opacity="0.45"/>
+          </linearGradient>
+          <filter id="emblemStarGlow" x="-60%" y="-60%" width="220%" height="220%">
+            <feGaussianBlur stdDeviation="1.4" result="blur"/>
+            <feMerge>
+              <feMergeNode in="blur"/>
+              <feMergeNode in="SourceGraphic"/>
+            </feMerge>
+          </filter>
+        </defs>
+
+        <!-- Double-ring medallion / seal -->
+        <circle cx="46" cy="46" r="43.5" fill="url(#sealFill)" stroke="url(#outerRingGrad)" stroke-width="1.35"/>
+        <circle cx="46" cy="46" r="37.5" stroke="#2c3a4f" stroke-width="1" stroke-dasharray="2.5 3.5"/>
+
+        <!-- Subtle cardinal seal ticks between outer & inner rings -->
+        <g stroke="#7fa3cc" stroke-width="1.2" stroke-linecap="round" stroke-opacity="0.65">
+          <line x1="46" y1="3.5"  x2="46" y2="7.5"/>
+          <line x1="46" y1="84.5" x2="46" y2="88.5"/>
+          <line x1="3.5" y1="46"  x2="7.5" y2="46"/>
+          <line x1="84.5" y1="46" x2="88.5" y2="46"/>
+        </g>
+
+        <!-- Exact Passage doorway + 4-point star mark from icons.html -->
+        <g transform="translate(21.4, 21.8) scale(2.05)">
+          <path d="M4 22V13.5a8 8 0 0 1 2-5.29" stroke="#93b2d6" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M20 22V13.5a8 8 0 0 0-2-5.29" stroke="#93b2d6" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M2 22h20" stroke="#7fa3cc" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
+          <g filter="url(#emblemStarGlow)">
+            <path fill="#ecc789" stroke="none"
+                  d="M12 1C12.5 4.4 13.3 5.5 16.4 6.2C13.3 6.9 12.5 8.2 12 18.2C11.5 8.2 10.7 6.9 7.6 6.2C10.7 5.5 11.5 4.4 12 1Z"/>
+          </g>
+        </g>
+      </svg>
+    </div>
+
+    <h1>Passage</h1>
+
+    <p class="subtitle">
+      One front door for every app<br>
+      in your home lab
+    </p>
+
+    <div class="pill">
+      <span>Go</span><span class="dot">&middot;</span><span>SQLite</span><span class="dot">&middot;</span><span>Forward-Auth</span><span class="dot">&middot;</span><span>OIDC</span>
+    </div>
+  </div>
+
+</div>
+</body>
+</html>
